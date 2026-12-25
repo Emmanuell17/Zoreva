@@ -1,20 +1,22 @@
 export type NavItem = {
   href: string;
   label: string;
+  /** Used in the bottom bar on phones. */
+  shortLabel?: string;
 };
 
 export const employeeNav: NavItem[] = [
   { href: "/employee", label: "Home" },
-  { href: "/employee/choose", label: "Choose" },
-  { href: "/employee/schedule", label: "Schedule" },
-  { href: "/employee/availability", label: "Availability" },
+  { href: "/employee/choose", label: "Open shifts", shortLabel: "Open" },
+  { href: "/employee/schedule", label: "My shifts", shortLabel: "Mine" },
+  { href: "/employee/availability", label: "Availability", shortLabel: "Available" },
   { href: "/employee/hours", label: "Hours" },
 ];
 
 export const adminNav: NavItem[] = [
   { href: "/admin", label: "Shifts" },
   { href: "/admin/team", label: "Team" },
-  { href: "/admin/availability", label: "Time off" },
+  { href: "/admin/availability", label: "Availability", shortLabel: "Time off" },
   { href: "/admin/hours", label: "Hours" },
   { href: "/admin/history", label: "History" },
   { href: "/admin/advisor", label: "Advisor" },

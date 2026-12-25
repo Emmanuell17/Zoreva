@@ -8,10 +8,12 @@ import { ShiftCard } from "@/components/shifts/shift-card";
 import { ShiftCardList } from "@/components/shifts/shift-card-list";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Notice } from "@/components/ui/notice";
+import { useBusinessTimeZone } from "@/hooks/use-business-timezone";
 import { useCurrentEmployeeId } from "@/hooks/use-current-employee";
 import { useInitialLoading } from "@/hooks/use-initial-loading";
 import { useSchedule } from "@/hooks/use-schedule";
-import { isPublishedShift } from "@/lib/rota/week";
+import { shiftsForEmployee } from "@/lib/rota/week";
 import { submitHours } from "@/lib/services/schedule";
 import {
   formatHourCount,
@@ -25,6 +27,7 @@ import type { Shift } from "@/types";
 export function EmployeeHoursPanel() {
   const loading = useInitialLoading();
   const employeeId = useCurrentEmployeeId();
+  const timeZone = useBusinessTimeZone();
   const { shifts, signups, hours } = useSchedule();
   const [target, setTarget] = useState<Shift | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -46,22 +49,11 @@ export function EmployeeHoursPanel() {
     if (!result.ok) setError(result.reason);
   }
 
-  const past = signups
-    .filter((signup) => signup.employeeId === employeeId)
-    .map((signup) => {
-      const shift = shifts.find(
-        (item) => item.id === signup.shiftId && isPublishedShift(item),
-      );
-      if (!shift || !isPastShift(shift)) return null;
-      return {
-        shift,
-        hours: hoursForSignup(hours, shift.id, employeeId) ?? null,
-      };
-    })
-    .filter((item) => item !== null)
-    .sort(
-      (a, b) => new Date(b.shift.date).getTime() - new Date(a.shift.date).getTime(),
-    );
+  const now = new Date();
+  const past = shiftsForEmployee(employeeId, shifts, signups)
+    .filter(({ shift }) => isPastShift(shift, now, timeZone))
+    .map(({ shift }) => ({ shift, hours: hoursForSignup(hours, shift.id, employeeId) ?? null }))
+    .reverse();
 
   const due = past.filter((item) => !item.hours);
   const submitted = past.filter((item) => item.hours);
@@ -74,14 +66,12 @@ export function EmployeeHoursPanel() {
       />
       <ScheduleSaveBanner />
       {error ? (
-        <p role="alert" className="mb-4 rounded-md border border-red-900/80 bg-red-950/40 px-3 py-2 text-sm text-red-200">
-          {error}
-        </p>
+        <Notice tone="error">{error}</Notice>
       ) : null}
 
       <div className="grid gap-8">
         <section>
-          <h3 className="mb-3 text-sm font-medium tracking-tight text-foreground">
+          <h3 className="mb-3 text-lg font-bold tracking-tight">
             To enter
           </h3>
           <ShiftCardList
@@ -102,20 +92,18 @@ export function EmployeeHoursPanel() {
                 actions={
                   <>
                     <Button
-                      size="lg"
-                      className="w-full sm:w-auto"
+                      loading={savingShiftId === shift.id}
                       disabled={savingShiftId !== null}
                       onClick={() => void saveScheduled(shift)}
                     >
-                      Hours were as scheduled
+                      I worked these hours
                     </Button>
                     <Button
-                      size="sm"
                       variant="ghost"
                       disabled={savingShiftId !== null}
                       onClick={() => setTarget(shift)}
                     >
-                      Different hours
+                      Change
                     </Button>
                   </>
                 }
@@ -125,13 +113,13 @@ export function EmployeeHoursPanel() {
         </section>
 
         <section>
-          <h3 className="mb-3 text-sm font-medium tracking-tight text-foreground">
-            Submitted
+          <h3 className="mb-3 text-lg font-bold tracking-tight">
+            Sent
           </h3>
           <ShiftCardList
             loading={loading}
             empty={submitted.length === 0}
-            emptyTitle="No hours submitted yet"
+            emptyTitle="No hours sent yet"
             emptyDescription="Hours you enter will show up here."
           >
             {submitted.map(({ shift, hours: entry }) => (
@@ -141,11 +129,7 @@ export function EmployeeHoursPanel() {
                 startTime={shift.startTime}
                 endTime={shift.endTime}
                 label={shift.label}
-                badges={
-                  entry ? (
-                    <Badge variant="pending">Submitted</Badge>
-                  ) : null
-                }
+                badges={<Badge variant="success">Sent</Badge>}
                 meta={
                   entry
                     ? `Worked ${formatTimeRange(entry.startTime, entry.endTime)} · ${formatHourCount(hoursBetween(entry.startTime, entry.endTime))}`

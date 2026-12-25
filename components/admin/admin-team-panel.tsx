@@ -1,5 +1,6 @@
 "use client";
 
+import { InviteTeam } from "@/components/admin/invite-team";
 import { PageHeader } from "@/components/layout/page-header";
 import { EmptyState } from "@/components/ui/empty-state";
 import { LoadingState } from "@/components/ui/loading-state";
@@ -37,13 +38,15 @@ export function AdminTeamPanel() {
         }
       />
 
+      <InviteTeam />
+
       {loading ? (
         <LoadingState variant="cards" rows={3} label="Loading team" />
       ) : members.length === 0 ? (
         <div className="rounded-md border border-border bg-surface">
           <EmptyState
             title="No one has joined yet"
-            description="Share the team code or invite link from the Shifts page. People appear here as soon as they join."
+            description="Send the invite link to your team. People appear here as soon as they join."
           />
         </div>
       ) : (
@@ -54,11 +57,11 @@ export function AdminTeamPanel() {
                 key={member.id}
                 className="rounded-md border border-border bg-surface px-4 py-3.5"
               >
-                <p className="text-sm font-medium text-foreground">{member.name}</p>
+                <p className="font-semibold text-foreground">{member.name}</p>
                 {member.email ? (
-                  <p className="mt-0.5 truncate text-xs text-zinc-400">{member.email}</p>
+                  <p className="mt-0.5 truncate text-sm text-muted">{member.email}</p>
                 ) : null}
-                <p className="mt-2 text-xs text-zinc-500">
+                <p className="mt-1 text-sm text-muted">
                   Joined {formatDate(member.createdAt)}
                 </p>
               </li>

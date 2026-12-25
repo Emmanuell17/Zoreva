@@ -1,46 +1,96 @@
 @import "tailwindcss";
 
 :root {
-  --background: #0a0a0a;
-  --foreground: #ededed;
-  --border: #27272a;
-  --muted: #a1a1aa;
-  --surface: #111111;
+  --background: #f4f4f9;
+  --surface: #ffffff;
+  --raised: #ececf4;
+  --border: #d9d9e6;
+  --foreground: #17153b;
+  --soft: #35335c;
+  --muted: #5d5b7a;
+
+  /* A shift is coloured by the time of day it starts. */
+  --morning: #ffc93c;
+  --afternoon: #8fcdf6;
+  --night: #3d31a0;
+
+  --ok: #0d6b43;
+  --ok-soft: #e0f4ea;
+  --warn: #7a4a00;
+  --warn-soft: #fff1cc;
+  --danger: #b3261e;
+  --danger-soft: #fdeae8;
 }
 
 @theme inline {
   --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --color-border: var(--border);
-  --color-muted: var(--muted);
   --color-surface: var(--surface);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-  --animate-fade-up: fade-up 0.7s ease-out both;
+  --color-raised: var(--raised);
+  --color-border: var(--border);
+  --color-foreground: var(--foreground);
+  --color-soft: var(--soft);
+  --color-muted: var(--muted);
+  --color-morning: var(--morning);
+  --color-afternoon: var(--afternoon);
+  --color-night: var(--night);
+  --color-ok: var(--ok);
+  --color-ok-soft: var(--ok-soft);
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --font-sans: var(--font-schibsted);
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
 
-@keyframes fade-up {
-  from {
-    opacity: 0;
-    transform: translateY(12px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
+/* Hatched means nobody has confirmed yet. Solid means they are coming. */
+@utility hatched {
+  background-image: repeating-linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--hatch) 38%, transparent) 0 3px,
+    transparent 3px 8px
+  );
 }
 
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-  }
+html {
+  scroll-behavior: smooth;
 }
 
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: var(--font-geist-sans), system-ui, sans-serif;
+  font-family: var(--font-schibsted), system-ui, sans-serif;
+}
+
+button:not(:disabled),
+[role="button"] {
+  cursor: pointer;
+}
+
+/* iOS zooms the page when a focused field is smaller than 16px. */
+@media (max-width: 640px) {
+  input,
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+}
+
+::selection {
+  background: var(--morning);
+  color: var(--foreground);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

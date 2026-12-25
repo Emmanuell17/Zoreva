@@ -18,12 +18,7 @@ export function LandingAccount({ placement }: LandingAccountProps) {
   if (!signedIn) {
     if (placement === "nav") return <LoggedOutNav />;
     if (placement === "footer") return <LoggedOutFooter />;
-    return (
-      <>
-        <LoggedOutHero />
-        <GoogleNote />
-      </>
-    );
+    return <LoggedOutHero />;
   }
 
   const home = homePathForRole(role);
@@ -41,11 +36,11 @@ export function LandingAccount({ placement }: LandingAccountProps) {
       <div className="flex items-center gap-2 sm:gap-3">
         <p className="hidden max-w-40 text-right sm:block">
           <span className="block truncate text-sm text-foreground">{name}</span>
-          <span className="block truncate text-[11px] text-zinc-500">{detail}</span>
+          <span className="block truncate text-xs text-muted">{detail}</span>
         </p>
         <Link
           href={home}
-          className="inline-flex min-h-10 items-center rounded-full bg-foreground px-3 text-sm font-medium text-background transition-colors hover:bg-zinc-200"
+          className="inline-flex min-h-10 items-center rounded-md bg-foreground px-3 text-sm font-semibold text-white transition-colors hover:bg-night"
         >
           {destination}
         </Link>
@@ -55,19 +50,19 @@ export function LandingAccount({ placement }: LandingAccountProps) {
   }
 
   return (
-    <div className={placement === "footer" ? "mt-8 flex flex-col items-center gap-3" : "mt-9 flex flex-col gap-3"}>
-      <p className="text-sm text-zinc-300">
+    <div className={placement === "footer" ? "mt-8 flex flex-col gap-3" : "mt-9 flex flex-col gap-3"}>
+      <p className="text-sm text-soft">
         Signed in as <span className="text-foreground">{name}</span>
         {isManager && company?.companyName ? ` · ${company.companyName}` : ""}
       </p>
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
         <Link
           href={home}
-          className="inline-flex h-11 items-center justify-center rounded-full bg-foreground px-6 text-sm font-medium text-background transition-colors hover:bg-zinc-200"
+          className="inline-flex h-12 items-center justify-center rounded-md bg-foreground px-6 text-base font-semibold text-white transition-colors hover:bg-night"
         >
           {destination}
         </Link>
-        <SignOutButton className="h-11 rounded-full border border-zinc-700 px-6" />
+        <SignOutButton className="h-12 border border-foreground/30 px-6" />
       </div>
     </div>
   );
@@ -78,15 +73,21 @@ function LoggedOutNav() {
     <nav className="flex items-center gap-1 sm:gap-3">
       <Link
         href="/join"
-        className="inline-flex min-h-10 items-center px-3 text-sm text-zinc-400 transition-colors hover:text-foreground"
+        className="inline-flex min-h-10 items-center px-3 text-sm font-medium text-soft transition-colors hover:text-foreground max-sm:hidden"
       >
         Join a team
       </Link>
       <Link
         href="/login"
-        className="inline-flex min-h-10 items-center px-3 text-sm text-zinc-400 transition-colors hover:text-foreground"
+        className="inline-flex min-h-10 items-center px-3 text-sm font-medium text-soft transition-colors hover:text-foreground"
       >
         Log in
+      </Link>
+      <Link
+        href="/register"
+        className="inline-flex min-h-10 items-center rounded-md bg-foreground px-4 text-sm font-semibold text-white transition-colors hover:bg-night"
+      >
+        Sign up
       </Link>
     </nav>
   );
@@ -97,25 +98,17 @@ function LoggedOutHero() {
     <div className="mt-9 flex flex-col gap-3 sm:flex-row sm:items-center">
       <Link
         href="/register"
-        className="inline-flex h-11 items-center justify-center rounded-full bg-foreground px-6 text-sm font-medium text-background transition-colors hover:bg-zinc-200"
+        className="inline-flex h-12 items-center justify-center rounded-md bg-foreground px-6 text-base font-semibold text-white transition-colors hover:bg-night"
       >
-        Get started
+        Plan your first week
       </Link>
       <Link
         href="/join"
-        className="inline-flex h-11 items-center justify-center rounded-full border border-zinc-700 px-6 text-sm font-medium transition-colors hover:bg-zinc-900"
+        className="inline-flex h-12 items-center justify-center rounded-md border border-foreground/30 bg-surface px-6 text-base font-semibold transition-colors hover:border-foreground"
       >
         Join with a code
       </Link>
     </div>
-  );
-}
-
-function GoogleNote() {
-  return (
-    <p className="mt-5 text-xs text-zinc-500">
-      Sign in with Google. No password to remember.
-    </p>
   );
 }
 
@@ -124,13 +117,13 @@ function LoggedOutFooter() {
     <div className="mt-8 flex flex-col gap-3 sm:flex-row">
       <Link
         href="/register"
-        className="inline-flex h-11 items-center justify-center rounded-full bg-foreground px-6 text-sm font-medium text-background transition-colors hover:bg-zinc-200"
+        className="inline-flex h-12 items-center justify-center rounded-md bg-foreground px-6 text-base font-semibold text-white transition-colors hover:bg-night"
       >
-        Get started
+        Plan your first week
       </Link>
       <Link
         href="/login"
-        className="inline-flex h-11 items-center justify-center rounded-full border border-zinc-700 px-6 text-sm font-medium transition-colors hover:bg-zinc-900"
+        className="inline-flex h-12 items-center justify-center rounded-md border border-foreground/30 bg-surface px-6 text-base font-semibold transition-colors hover:border-foreground"
       >
         Log in
       </Link>

@@ -24,6 +24,7 @@ import {
   rosterPayload,
 } from "@/lib/security/policy";
 import { mergeRota } from "@/lib/rota/week";
+import { isPastShift } from "@/lib/shift-utils";
 import { civilInterval } from "@/lib/time/interval";
 import { DEFAULT_BUSINESS_TIMEZONE } from "@/lib/time/zoned";
 import {
@@ -35,6 +36,7 @@ import {
   openingWrite,
   readOpening,
   signupDocumentId,
+  MAX_CLAIMED_SHIFTS,
   MAX_TRACKED_SHIFTS,
   type BookedSignup,
   type HeldShift,
@@ -619,7 +621,7 @@ export async function createManagerWorkspaceRemote(
   await writeRoster(company);
   await syncShiftOpeningsRemote(
     company.id,
-    company.shifts.filter((shift) => shift.status !== "draft"),
+    bookableShifts(company),
     company.signups,
     company.timezone,
   );
@@ -671,11 +673,19 @@ export async function migrateManagerWorkspaceRemote(
   }
   await syncShiftOpeningsRemote(
     company.id,
-    company.shifts.filter((shift) => shift.status !== "draft"),
+    bookableShifts(company),
     company.signups,
     company.timezone,
   );
   await saveDraftRotaRemote(company);
+}
+
+/** A finished shift can no longer be booked, so its opening does not need another write. */
+function bookableShifts(company: Company): Shift[] {
+  const now = new Date();
+  return company.shifts.filter(
+    (shift) => shift.status !== "draft" && !isPastShift(shift, now, company.timezone),
+  );
 }
 
 async function saveDraftRotaRemote(company: Company, failOnError = false): Promise<void> {
@@ -724,7 +734,7 @@ export async function updatePublishedScheduleRemote(company: Company): Promise<v
   );
   await syncShiftOpeningsRemote(
     company.id,
-    company.shifts.filter((shift) => shift.status !== "draft"),
+    bookableShifts(company),
     company.signups,
     company.timezone,
     { fail: true },
@@ -1068,6 +1078,39 @@ function ownsSignup(data: Record<string, unknown>, employeeId: string, shiftId: 
   return asString(data.employeeId) === employeeId && asString(data.shiftId) === shiftId;
 }
 
+/**
+ * A claim holds at most 12 bookings and nothing else removes finished ones, so
+ * without this a person could never take a 13th shift.
+ */
+async function releaseFinishedClaims(companyId: string, employeeId: string): Promise<void> {
+  const db = getFirebaseFirestore();
+  const claimRef = doc(db, "companies", companyId, "claims", employeeId);
+  try {
+    const first = await getDoc(claimRef);
+    const held = readClaimBookings(first.exists() ? asRecord(first.data()) : null) ?? [];
+    if (held.length < MAX_CLAIMED_SHIFTS) return;
+    for (const booking of held) {
+      const openingSnap = await getDoc(doc(db, "companies", companyId, "openings", booking.shiftId));
+      const opening = readOpening(
+        booking.shiftId,
+        openingSnap.exists() ? asRecord(openingSnap.data()) : null,
+      );
+      if (!opening || opening.endAt > Date.now()) continue;
+      await runTransaction(db, async (transaction) => {
+        const snap = await transaction.get(claimRef);
+        const bookings = snap.exists() ? asRecord(snap.data()).bookings : null;
+        if (!Array.isArray(bookings)) return;
+        const next = bookings.filter((item) => asString(asRecord(item).shiftId) !== booking.shiftId);
+        if (next.length !== bookings.length) {
+          transaction.set(claimRef, { employeeId, bookings: next });
+        }
+      });
+    }
+  } catch {
+    // The booking that follows still reports the limit if nothing could be released.
+  }
+}
+
 export async function assignEmployeeRemote(
   companyId: string,
   employeeId: string,
@@ -1077,6 +1120,7 @@ export async function assignEmployeeRemote(
   const assignmentId = signupDocumentId(employeeId, shiftId);
   if (!assignmentId) return { ok: false, reason: "Choose a person from your team." };
   const db = getFirebaseFirestore();
+  await releaseFinishedClaims(companyId, employeeId);
   try {
     return await runTransaction(db, async (transaction) => {
       const openingRef = doc(db, "companies", companyId, "openings", shiftId);
@@ -1177,6 +1221,7 @@ export async function bookShiftRemote(
     };
   }
   const db = getFirebaseFirestore();
+  await releaseFinishedClaims(companyId, employeeId);
   try {
     return await runTransaction(db, async (transaction) => {
       const openingRef = doc(db, "companies", companyId, "openings", shiftId);

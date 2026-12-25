@@ -115,7 +115,7 @@ function HoursFormInner({
           </>
         ) : null}
 
-        {error ? <p className="text-xs text-red-400">{error}</p> : null}
+        {error ? <p className="text-xs text-danger">{error}</p> : null}
 
         <div className="flex flex-col gap-2">
           <Button

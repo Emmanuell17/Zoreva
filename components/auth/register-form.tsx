@@ -36,10 +36,10 @@ export function RegisterForm() {
   return (
     <div>
       <div className="text-center">
-        <h1 className="text-lg font-medium tracking-tight text-foreground">
+        <h1 className="text-2xl font-extrabold tracking-tight text-foreground">
           Create your company
         </h1>
-        <p className="mt-2 text-sm text-zinc-400">
+        <p className="mt-2 text-sm text-muted">
           Sign in with Google, then name your company and set up shifts.
         </p>
       </div>
@@ -52,22 +52,22 @@ export function RegisterForm() {
         />
 
         {authError || redirectError ? (
-          <p className="text-xs text-red-400">{authError ?? redirectError}</p>
+          <p className="text-xs text-danger">{authError ?? redirectError}</p>
         ) : null}
       </div>
 
-      <p className="mt-6 text-center text-sm text-zinc-500">
+      <p className="mt-6 text-center text-sm text-muted">
         Already have an account?{" "}
         <Link
           href="/login"
-          className="text-zinc-300 underline-offset-4 hover:text-foreground hover:underline"
+          className="text-soft underline-offset-4 hover:text-foreground hover:underline"
         >
           Log in
         </Link>
         {" · "}
         <Link
           href="/join"
-          className="text-zinc-300 underline-offset-4 hover:text-foreground hover:underline"
+          className="text-soft underline-offset-4 hover:text-foreground hover:underline"
         >
           Join a team
         </Link>

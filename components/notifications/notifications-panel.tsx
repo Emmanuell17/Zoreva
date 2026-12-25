@@ -63,8 +63,8 @@ export function NotificationsPanel() {
                   href={notification.href ?? "/employee"}
                   onClick={() => markNotificationRead(notification.id)}
                   className={cn(
-                    "block px-4 py-3.5 transition-colors hover:bg-zinc-900/40",
-                    !notification.read && "bg-zinc-950/50",
+                    "block px-4 py-3.5 transition-colors hover:bg-raised",
+                    !notification.read && "bg-surface",
                   )}
                 >
                   <div className="flex items-start justify-between gap-3">
@@ -72,15 +72,15 @@ export function NotificationsPanel() {
                       <p className="text-sm font-medium tracking-tight text-foreground">
                         {notification.title}
                       </p>
-                      <p className="mt-1 text-xs leading-relaxed text-zinc-400">
+                      <p className="mt-1 text-xs leading-relaxed text-muted">
                         {notification.body}
                       </p>
-                      <p className="mt-2 text-xs text-zinc-600">
+                      <p className="mt-2 text-xs text-muted">
                         {formatNotificationTime(notification.createdAt)}
                       </p>
                     </div>
                     {!notification.read ? (
-                      <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-zinc-200" />
+                      <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-muted" />
                     ) : null}
                   </div>
                 </Link>

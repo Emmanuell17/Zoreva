@@ -7,6 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
+    "test": "node --import tsx --test \"lib/**/*.test.ts\"",
     "test:advisor": "node scripts/test-advisor-validate.mjs",
     "test:security": "node --import tsx --test lib/security/policy.test.ts lib/auth/require-manager.test.ts",
     "test:booking": "node --import tsx --test lib/shifts/booking.test.ts lib/shifts/backfill.test.ts lib/time/zoned.test.ts",

@@ -15,7 +15,7 @@ type LoadingStateProps = {
 function SkeletonBar({ className }: { className?: string }) {
   return (
     <div
-      className={cn("animate-pulse rounded-sm bg-zinc-800/80", className)}
+      className={cn("animate-pulse rounded-sm bg-border", className)}
       aria-hidden
     />
   );
@@ -110,7 +110,7 @@ export function LoadingState({
       )}
     >
       <Spinner size="md" label={label} />
-      <p className="text-xs text-zinc-500">{label}</p>
+      <p className="text-xs text-muted">{label}</p>
     </div>
   );
 }

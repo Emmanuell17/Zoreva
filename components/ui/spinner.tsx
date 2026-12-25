@@ -24,7 +24,7 @@ export function Spinner({
       role="status"
       aria-label={label}
       className={cn(
-        "inline-block animate-spin rounded-full border-zinc-600 border-t-zinc-200",
+        "inline-block animate-spin rounded-full border-foreground border-t-zinc-200",
         sizeClasses[size],
         className,
       )}

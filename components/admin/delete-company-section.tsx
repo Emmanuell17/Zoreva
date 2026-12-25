@@ -46,7 +46,7 @@ export function DeleteCompanySection() {
 
   return (
     <section className="mt-12">
-      <Card className="border-red-900/60">
+      <Card className="border-danger/40">
         <CardHeader>
           <CardTitle>Delete company</CardTitle>
           <CardDescription>
@@ -84,7 +84,7 @@ export function DeleteCompanySection() {
             onChange={(event) => setTyped(event.target.value)}
           />
           {error ? (
-            <p role="alert" className="text-sm text-red-300">
+            <p role="alert" className="text-sm text-danger">
               {error}
             </p>
           ) : null}

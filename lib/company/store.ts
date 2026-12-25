@@ -157,6 +157,34 @@ let writeQueue: Promise<void> = Promise.resolve();
 let activeWrite: Promise<ScheduleSaveResult> = Promise.resolve({ ok: true });
 let ackedActivity: { signups: ShiftSignup[]; hours: HoursEntry[] } | null = null;
 let expectedSignature: string | null = null;
+let heldRemote: Company | null = null;
+let heldRemoteTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** How long to prefer this device's copy while the server catches up with its own write. */
+const OWN_WRITE_WAIT_MS = 3000;
+
+function dropHeldRemote() {
+  heldRemote = null;
+  if (heldRemoteTimer) clearTimeout(heldRemoteTimer);
+  heldRemoteTimer = null;
+}
+
+/**
+ * Someone else can change the schedule while a write is on its way, and then
+ * the server copy never matches what was written. Accept it after a short wait
+ * instead of showing an old schedule until the next reload.
+ */
+function acceptRemoteAfterWait(company: Company) {
+  heldRemote = company;
+  if (heldRemoteTimer) return;
+  heldRemoteTimer = setTimeout(() => {
+    const latest = heldRemote;
+    dropHeldRemote();
+    if (!latest || syncState.localRevision !== syncState.syncedRevision) return;
+    expectedSignature = null;
+    acceptRemoteCompany(latest);
+  }, OWN_WRITE_WAIT_MS);
+}
 
 function notify() {
   listeners.forEach((listener) => listener());
@@ -275,6 +303,7 @@ function demoSchedule(): ScheduleState {
 }
 
 function stopWatch() {
+  dropHeldRemote();
   remoteUnsub?.();
   remoteUnsub = null;
   if (typeof document !== "undefined") {
@@ -327,7 +356,10 @@ function acceptRemoteCompany(company: Company) {
     (expectedSignature === null || expectedSignature === remoteSignature)
   ) {
     expectedSignature = null;
+    dropHeldRemote();
     rememberAcked(merged);
+  } else if (syncState.localRevision === syncState.syncedRevision) {
+    acceptRemoteAfterWait(company);
   }
   saveCompanyLocal(merged);
   applyCompany(merged, { persist: false, employeeId: session.employeeId });

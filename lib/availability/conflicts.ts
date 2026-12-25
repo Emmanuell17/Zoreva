@@ -3,6 +3,7 @@ import { assignmentBlockReason } from "@/lib/rota/week";
 import { calendarDayKey } from "@/lib/shift-utils";
 import {
   civilInterval,
+  intervalContains,
   intervalsOverlap,
   weekdayForDate,
   wholeDaysInterval,
@@ -28,19 +29,11 @@ function shiftSpan(shift: Pick<Shift, "date" | "startTime" | "endTime">): CivilI
   return civilInterval(calendarDayKey(shift.date), shift.startTime, shift.endTime);
 }
 
-function dayPortions(span: CivilInterval): Array<{ date: string; interval: CivilInterval }> {
-  const portions: Array<{ date: string; interval: CivilInterval }> = [];
-  let cursor = span.start;
-  while (cursor < span.end) {
-    const day = Math.floor(cursor / (24 * 60));
-    const next = Math.min(span.end, (day + 1) * 24 * 60);
-    portions.push({
-      date: dateFromCivilDay(day),
-      interval: { start: cursor, end: next },
-    });
-    cursor = next;
-  }
-  return portions;
+/** Days whose windows can reach this span. The day before counts: its window may run past midnight. */
+function daysReaching(span: CivilInterval): string[] {
+  const first = Math.floor(span.start / (24 * 60)) - 1;
+  const last = Math.floor((span.end - 1) / (24 * 60));
+  return Array.from({ length: last - first + 1 }, (_, index) => dateFromCivilDay(first + index));
 }
 
 function timeOffSpan(request: TimeOffRequest): CivilInterval | null {
@@ -62,18 +55,26 @@ function windowsForDay(
   return own.filter((window) => window.kind === "recurring" && window.weekday === weekday);
 }
 
-function dayCovered(date: string, portion: CivilInterval, windows: AvailabilityWindow[]): boolean {
-  const merged: CivilInterval[] = [];
-  const spans = windows
-    .map((window) => civilInterval(date, window.startTime, window.endTime))
-    .filter((span): span is CivilInterval => Boolean(span))
+function coveredByAvailability(
+  windows: AvailabilityWindow[],
+  employeeId: string,
+  span: CivilInterval,
+): boolean {
+  const spans = daysReaching(span)
+    .flatMap((date) =>
+      windowsForDay(windows, employeeId, date).map((window) =>
+        civilInterval(date, window.startTime, window.endTime),
+      ),
+    )
+    .filter((item): item is CivilInterval => Boolean(item))
     .sort((a, b) => a.start - b.start);
-  for (const span of spans) {
+  const merged: CivilInterval[] = [];
+  for (const item of spans) {
     const last = merged[merged.length - 1];
-    if (!last || span.start > last.end) merged.push({ ...span });
-    else last.end = Math.max(last.end, span.end);
+    if (!last || item.start > last.end) merged.push({ ...item });
+    else last.end = Math.max(last.end, item.end);
   }
-  return merged.some((span) => span.start <= portion.start && span.end >= portion.end);
+  return merged.some((item) => intervalContains(item, span));
 }
 
 function unavailableOverlaps(
@@ -83,14 +84,14 @@ function unavailableOverlaps(
 ): boolean {
   return windows.some((window) => {
     if (window.employeeId !== employeeId || window.available) return false;
-    if (window.kind === "date" && window.date) {
-      const blocked = civilInterval(window.date, window.startTime, window.endTime);
-      return Boolean(blocked && intervalsOverlap(span, blocked));
-    }
-    if (window.kind !== "recurring" || window.weekday === null) return false;
-    return dayPortions(span).some((portion) => {
-      if (weekdayForDate(portion.date) !== window.weekday) return false;
-      const blocked = civilInterval(portion.date, window.startTime, window.endTime);
+    const dates =
+      window.kind === "date"
+        ? window.date
+          ? [window.date]
+          : []
+        : daysReaching(span).filter((date) => weekdayForDate(date) === window.weekday);
+    return dates.some((date) => {
+      const blocked = civilInterval(date, window.startTime, window.endTime);
       return Boolean(blocked && intervalsOverlap(span, blocked));
     });
   });
@@ -158,13 +159,7 @@ export function assignmentConflicts(input: {
     (window) => window.employeeId === input.employeeId && window.available,
   );
   if (declared) {
-    const covered = dayPortions(span).every((portion) =>
-      dayCovered(
-        portion.date,
-        portion.interval,
-        windowsForDay(input.availability ?? [], input.employeeId, portion.date),
-      ),
-    );
+    const covered = coveredByAvailability(input.availability ?? [], input.employeeId, span);
     if (!covered) {
       push(rules.outsideSubmittedAvailability, {
         code: "outside-availability",

@@ -1,6 +1,7 @@
 "use client";
 
 import { Button } from "@/components/ui/button";
+import { Notice } from "@/components/ui/notice";
 
 export function ShiftActionNotice({
   error,
@@ -13,22 +14,16 @@ export function ShiftActionNotice({
 }) {
   if (error) {
     return (
-      <div className="mb-3 flex flex-wrap items-center gap-2" role="alert">
-        <p className="text-sm text-red-400">{error}</p>
+      <Notice tone="error" className="flex flex-wrap items-center justify-between gap-2">
+        <p>{error}</p>
         {onRetry ? (
           <Button size="sm" variant="secondary" onClick={onRetry}>
             Try again
           </Button>
         ) : null}
-      </div>
+      </Notice>
     );
   }
 
-  if (!success) return null;
-
-  return (
-    <p className="mb-3 text-sm text-emerald-200" role="status">
-      {success}
-    </p>
-  );
+  return success ? <Notice tone="success">{success}</Notice> : null;
 }

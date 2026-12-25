@@ -903,3 +903,107 @@ test("only the owning manager can delete a company, and only after marking it cl
     assert.equal((await getDoc(doc(db, "memberships/owner2"))).exists(), true);
   });
 });
+
+test("a finished booking can leave the claim so a thirteenth shift is possible", async () => {
+  const ids = Array.from({ length: 12 }, (_, index) => `past${index}`);
+  const bookings = ids.map((shiftId, index) => {
+    const date = `2026-10-${String(index + 1).padStart(2, "0")}`;
+    const span = civilInterval(date, "09:00", "17:00");
+    assert.ok(span);
+    return { shiftId, date, startTime: "09:00", endTime: "17:00", startMin: span.start, endMin: span.end };
+  });
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    for (const [index, shiftId] of ids.entries()) {
+      // The last shift has not finished yet.
+      await setDoc(doc(db, `companies/co1/openings/${shiftId}`), openingData(1, 1, index === 11 ? LATER : EARLIER));
+    }
+    await setDoc(doc(db, "companies/co1/claims/co1_emp1"), { employeeId: "co1_emp1", bookings });
+  });
+
+  const employee = testEnv.authenticatedContext("emp1").firestore();
+  const claim = doc(employee, "companies/co1/claims/co1_emp1");
+  const without = (...gone: number[]) => ({
+    employeeId: "co1_emp1",
+    bookings: bookings.filter((_, index) => !gone.includes(index)),
+  });
+
+  await assertFails(setDoc(claim, without(11)));
+  await assertFails(setDoc(claim, without(3, 4)));
+  await assertFails(
+    setDoc(claim, {
+      employeeId: "co1_emp1",
+      bookings: without(3).bookings.map((item, index) => (index === 0 ? { ...item, endMin: item.endMin + 1 } : item)),
+    }),
+  );
+  await assertSucceeds(setDoc(claim, without(5)));
+
+  const manager = testEnv.authenticatedContext("owner1").firestore();
+  await assertSucceeds(setDoc(doc(manager, "companies/co1/claims/co1_emp1"), without(5, 0)));
+  const stranger = testEnv.authenticatedContext("owner2").firestore();
+  await assertFails(setDoc(doc(stranger, "companies/co1/claims/co1_emp1"), without(5, 0, 1)));
+});
+
+test("booking, cancelling and assigning still work for someone who already holds many shifts", async () => {
+  const booking = (index: number) => {
+    const date = `2026-10-${String(index + 1).padStart(2, "0")}`;
+    const span = civilInterval(date, "09:00", "17:00");
+    assert.ok(span);
+    return {
+      shiftId: `held${index}`,
+      date,
+      startTime: "09:00",
+      endTime: "17:00",
+      startMin: span.start,
+      endMin: span.end,
+    };
+  };
+  const opening = (index: number, taken: number) => {
+    const { date, startTime, endTime, startMin, endMin } = booking(index);
+    return { date, startTime, endTime, startMin, endMin, slots: 2, taken, endAt: LATER, heldSignupId: "" };
+  };
+  const held = Array.from({ length: 10 }, (_, index) => booking(index));
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    for (let index = 0; index < 12; index += 1) {
+      await setDoc(doc(db, `companies/co1/openings/held${index}`), opening(index, index < 10 ? 1 : 0));
+    }
+    for (const item of held) {
+      await setDoc(
+        doc(db, `companies/co1/signups/co1_emp1~${item.shiftId}`),
+        selectedSignup("co1_emp1", item.shiftId),
+      );
+    }
+    await setDoc(doc(db, "companies/co1/claims/co1_emp1"), { employeeId: "co1_emp1", bookings: held });
+  });
+
+  const employee = testEnv.authenticatedContext("emp1").firestore();
+  const book = writeBatch(employee);
+  book.update(doc(employee, "companies/co1/openings/held10"), { taken: 1, heldSignupId: "co1_emp1~held10" });
+  book.set(doc(employee, "companies/co1/signups/co1_emp1~held10"), selectedSignup("co1_emp1", "held10"));
+  book.set(doc(employee, "companies/co1/claims/co1_emp1"), { employeeId: "co1_emp1", bookings: [...held, booking(10)] });
+  await assertSucceeds(book.commit());
+
+  const manager = testEnv.authenticatedContext("owner1").firestore();
+  const assign = writeBatch(manager);
+  assign.set(doc(manager, "companies/co1/claims/co1_emp1"), {
+    employeeId: "co1_emp1",
+    bookings: [...held, booking(10), booking(11)],
+  });
+  assign.set(doc(manager, "companies/co1/assignments/co1_emp1~held11"), { employeeId: "co1_emp1", ...booking(11) });
+  await assertSucceeds(assign.commit());
+
+  const release = writeBatch(manager);
+  release.set(doc(manager, "companies/co1/claims/co1_emp1"), { employeeId: "co1_emp1", bookings: [...held, booking(10)] });
+  release.delete(doc(manager, "companies/co1/assignments/co1_emp1~held11"));
+  await assertSucceeds(release.commit());
+
+  const cancel = writeBatch(employee);
+  cancel.update(doc(employee, "companies/co1/openings/held7"), { taken: 0, heldSignupId: "co1_emp1~held7" });
+  cancel.delete(doc(employee, "companies/co1/signups/co1_emp1~held7"));
+  cancel.set(doc(employee, "companies/co1/claims/co1_emp1"), {
+    employeeId: "co1_emp1",
+    bookings: [...held.filter((item) => item.shiftId !== "held7"), booking(10)],
+  });
+  await assertSucceeds(cancel.commit());
+});

@@ -33,6 +33,7 @@ test("a failed remote write keeps the local revision dirty and a later success d
 
 test("a stale remote snapshot does not replace unsynced local shifts", () => {
   const local = {
+    name: "Local",
     shifts: [{ id: "local" }],
     signups: [{ id: "signup-local" }],
     hours: [{ id: "hours-local" }],

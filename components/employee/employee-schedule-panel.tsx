@@ -1,23 +1,30 @@
 "use client";
 
+import Link from "next/link";
+import { useState } from "react";
 import { ShiftActionNotice } from "@/components/employee/shift-action-notice";
 import { PageHeader } from "@/components/layout/page-header";
 import { ShiftCard } from "@/components/shifts/shift-card";
 import { ShiftCardList } from "@/components/shifts/shift-card-list";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Modal } from "@/components/ui/modal";
+import { useBusinessTimeZone } from "@/hooks/use-business-timezone";
 import { useCurrentEmployeeId } from "@/hooks/use-current-employee";
 import { useInitialLoading } from "@/hooks/use-initial-loading";
 import { useSchedule } from "@/hooks/use-schedule";
 import { useShiftCommand } from "@/hooks/use-shift-command";
-import { isPublishedShift } from "@/lib/rota/week";
+import { shiftsForEmployee } from "@/lib/rota/week";
 import { confirmShift, leaveShift } from "@/lib/services/schedule";
-import { isUpcomingShift, sortShifts } from "@/lib/shift-utils";
-import { getSignupStatusLabel } from "@/lib/utils";
+import { isUpcomingShift } from "@/lib/shift-utils";
+import { formatDayLabel, formatTimeRange, getSignupStatusLabel } from "@/lib/utils";
+import type { Shift } from "@/types";
 
 export function EmployeeSchedulePanel() {
   const loading = useInitialLoading();
   const employeeId = useCurrentEmployeeId();
+  const timeZone = useBusinessTimeZone();
+  const [leaving, setLeaving] = useState<Shift | null>(null);
   const { shifts, signups } = useSchedule();
   const { pending, error, success, canRetry, run, retry } = useShiftCommand();
 
@@ -37,37 +44,16 @@ export function EmployeeSchedulePanel() {
     });
   }
 
-  const chosen = signups
-    .filter((signup) => signup.employeeId === employeeId)
-    .map((signup) => {
-      const shift = shifts.find(
-        (item) => item.id === signup.shiftId && isPublishedShift(item),
-      );
-      if (!shift || !isUpcomingShift(shift)) return null;
-      return { shift, signup };
-    })
-    .filter((item) => item !== null);
-  const planned = shifts
-    .filter(
-      (shift) =>
-        isPublishedShift(shift) &&
-        isUpcomingShift(shift) &&
-        (shift.assigneeIds ?? []).includes(employeeId) &&
-        !chosen.some((item) => item.shift.id === shift.id),
-    )
-    .map((shift) => ({ shift, signup: null }));
-  const mine = [...chosen, ...planned];
-
-  const scheduled = sortShifts(mine.map((item) => item.shift)).map((shift) => {
-    const row = mine.find((item) => item.shift.id === shift.id);
-    return row!;
-  });
+  const now = new Date();
+  const scheduled = shiftsForEmployee(employeeId, shifts, signups).filter(({ shift }) =>
+    isUpcomingShift(shift, now, timeZone),
+  );
 
   return (
     <div>
       <PageHeader
-        title="Schedule"
-        description="Your upcoming shifts. Confirm so your admin knows you are coming."
+        title="My shifts"
+        description="Confirm each shift so your manager knows you are coming."
       />
 
       <ShiftActionNotice
@@ -79,8 +65,16 @@ export function EmployeeSchedulePanel() {
       <ShiftCardList
         loading={loading}
         empty={scheduled.length === 0}
-        emptyTitle="No shifts on your schedule"
-        emptyDescription="Choose a shift first, then it will appear here."
+        emptyTitle="No upcoming shifts"
+        emptyDescription="Shifts you choose, and shifts your manager puts you on, show up here."
+        emptyAction={
+          <Link
+            href="/employee/choose"
+            className="inline-flex h-11 items-center rounded-md bg-foreground px-4 text-sm font-semibold text-white hover:bg-night"
+          >
+            See open shifts
+          </Link>
+        }
       >
         {scheduled.map(({ shift, signup }) => (
           <ShiftCard
@@ -92,18 +86,16 @@ export function EmployeeSchedulePanel() {
             note={shift.note}
             badges={
               <Badge
-                variant={signup?.status === "CONFIRMED" ? "confirmed" : "pending"}
+                variant={!signup || signup.status === "CONFIRMED" ? "confirmed" : "pending"}
               >
-                {signup ? getSignupStatusLabel(signup.status) : "You're scheduled"}
+                {signup ? getSignupStatusLabel(signup.status) : "Set by your manager"}
               </Badge>
             }
             actions={
               signup ? (
-              <>
+                <>
                 {signup.status !== "CONFIRMED" ? (
                   <Button
-                    size="lg"
-                    className="w-full sm:w-auto"
                     loading={pending === `confirm:${shift.id}`}
                     disabled={pending !== null}
                     onClick={() => handleConfirm(shift.id)}
@@ -112,20 +104,45 @@ export function EmployeeSchedulePanel() {
                   </Button>
                 ) : null}
                 <Button
-                  size="sm"
                   variant="ghost"
                   loading={pending === `leave:${shift.id}`}
                   disabled={pending !== null}
-                  onClick={() => handleLeave(shift.id)}
+                  onClick={() => setLeaving(shift)}
                 >
                   Leave shift
                 </Button>
-              </>
+                </>
               ) : null
             }
           />
         ))}
       </ShiftCardList>
+
+      <Modal
+        open={leaving !== null}
+        onClose={() => setLeaving(null)}
+        title="Leave this shift?"
+        description={
+          leaving
+            ? `${formatDayLabel(leaving.date)}, ${formatTimeRange(leaving.startTime, leaving.endTime)}. Your spot opens up for someone else.`
+            : undefined
+        }
+      >
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" onClick={() => setLeaving(null)}>
+            Stay on it
+          </Button>
+          <Button
+            variant="danger"
+            onClick={() => {
+              if (leaving) handleLeave(leaving.id);
+              setLeaving(null);
+            }}
+          >
+            Leave shift
+          </Button>
+        </div>
+      </Modal>
     </div>
   );
 }

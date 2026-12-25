@@ -72,10 +72,10 @@ export function scheduleSignature(company: SignedSchedule): string {
         shift.startTime,
         shift.endTime,
         shift.slots,
-        shift.status ?? "",
+        shift.status ?? "published",
         shift.label ?? "",
         shift.note ?? "",
-        (shift.assigneeIds ?? []).join(","),
+        [...(shift.assigneeIds ?? [])].sort().join(","),
       ].join("|"),
     )
     .sort();

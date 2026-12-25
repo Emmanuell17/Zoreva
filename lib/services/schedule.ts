@@ -46,6 +46,7 @@ import {
 } from "@/lib/shift-utils";
 import { shiftsOverlap } from "@/lib/time/interval";
 import { DEFAULT_BUSINESS_TIMEZONE } from "@/lib/time/zoned";
+import { uniqueId } from "@/lib/unique-id";
 import type { HoursEntry, Shift, ShiftSignup } from "@/types";
 
 export type ScheduleSnapshot = {
@@ -234,7 +235,7 @@ function localHeld(employeeId: string): HeldShift[] {
     if (signup.employeeId !== employeeId) continue;
     if (signup.status !== "SELECTED" && signup.status !== "CONFIRMED") continue;
     const shift = shifts.find((item) => item.id === signup.shiftId);
-    if (!shift) continue;
+    if (!shift || isPastShift(shift, new Date(), businessZone())) continue;
     const opening = openingFromShift(shift, 0);
     held.push({
       shiftId: shift.id,
@@ -314,6 +315,9 @@ export function createShifts(
       const alreadyListed = uniqueInputs.some((item) => isSameShiftSlot(item, input));
       const alreadySaved = shifts.some((shift) => isSameShiftSlot(shift, input));
       if (alreadyListed || alreadySaved) continue;
+      if (inputHasPassed(input)) {
+        return { ok: false, reason: "That shift would already be over. Pick a later day or time." };
+      }
       uniqueInputs.push(input);
     }
 
@@ -353,6 +357,10 @@ export function updateShift(
   }
   if (isPastShift(existing, new Date(), businessZone())) {
     return { ok: false, reason: "This shift has already finished." };
+  }
+
+  if (inputHasPassed(input)) {
+    return { ok: false, reason: "That shift would already be over. Pick a later day or time." };
   }
 
   const taken = coverageForShift(existing, signups).filled;
@@ -398,7 +406,7 @@ export function removeShift(
   if (denied) return denied;
   const shift = getShiftById(shiftId);
   if (!shift) return { ok: false, reason: "That shift is no longer available." };
-  if (isPastShift(shift, new Date(), businessZone())) {
+  if (isPublishedShift(shift) && isPastShift(shift, new Date(), businessZone())) {
     return { ok: false, reason: "This shift has already finished." };
   }
   if (signupsForShift(signups, shiftId).length > 0) {
@@ -408,20 +416,41 @@ export function removeShift(
     };
   }
 
+  // A leftover assignment would keep blocking that person at this time.
+  const company = getActiveCompany();
+  const session = getBookingSession();
+  if (
+    isPublishedShift(shift) &&
+    canUseFirestore() &&
+    company &&
+    session?.role === "ADMIN" &&
+    session.companyId === company.id
+  ) {
+    for (const employeeId of shift.assigneeIds ?? []) {
+      const released = await releaseAssignmentRemote(company.id, employeeId, shift.id);
+      if (!released.ok) return released;
+    }
+  }
+
   shifts = shifts.filter((item) => item.id !== shiftId);
   return commitMutation();
   });
+}
+
+function inputHasPassed(input: CreateShiftInput): boolean {
+  return isPastShift({ id: "", ...input } as Shift, new Date(), businessZone());
 }
 
 function businessZone(): string {
   return getActiveCompany()?.timezone || DEFAULT_BUSINESS_TIMEZONE;
 }
 
-export async function assignEmployee(
+export function assignEmployee(
   shiftId: string,
   employeeId: string,
   options?: { acknowledgeWarnings?: boolean },
 ): Promise<{ ok: true } | { ok: false; reason: string; level: "block" | "warn"; warnings: string[] }> {
+  return enqueue(async () => {
   const denied = managerDenied();
   if (denied) return { ...denied, level: "block", warnings: [] };
   const shift = getShiftById(shiftId);
@@ -478,12 +507,14 @@ export async function assignEmployee(
   const mirrored = await commitMutation();
   if (!mirrored.ok) return { ok: false, level: "block", warnings: [], reason: mirrored.reason };
   return { ok: true };
+  });
 }
 
-export async function unassignEmployee(
+export function unassignEmployee(
   shiftId: string,
   employeeId: string,
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
+  return enqueue(async () => {
   const denied = managerDenied();
   if (denied) return denied;
   const shift = getShiftById(shiftId);
@@ -505,20 +536,27 @@ export async function unassignEmployee(
       : item,
   );
   return commitMutation();
+  });
 }
 
-export async function publishWeek(
+export function publishWeek(
   weekStart: string,
 ): Promise<{ ok: true; published: number } | { ok: false; reason: string }> {
+  return enqueue(async () => {
   const denied = managerDenied();
   if (denied) return denied;
   const start = weekStartKey(weekStart);
-  const drafts = shifts.filter(
+  const weekDrafts = shifts.filter(
     (shift) => weekStartKey(shift.date) === start && shift.status === "draft",
   );
-  if (drafts.length === 0) {
+  if (weekDrafts.length === 0) {
     return { ok: false, reason: "This week has no draft shifts to publish." };
   }
+  const drafts = weekDrafts.filter((shift) => !isPastShift(shift, new Date(), businessZone()));
+  if (drafts.length === 0) {
+    return { ok: false, reason: "The drafts in this week are already over. Remove them or plan a later week." };
+  }
+  const draftIds = new Set(drafts.map((shift) => shift.id));
   if (canUseFirestore()) {
     const company = getActiveCompany();
     const session = getBookingSession();
@@ -541,7 +579,7 @@ export async function publishWeek(
   }
   let published = 0;
   shifts = shifts.map((shift) => {
-    if (weekStartKey(shift.date) !== start || shift.status !== "draft") return shift;
+    if (!draftIds.has(shift.id) || shift.status !== "draft") return shift;
     published += 1;
     return { ...shift, status: "published" };
   });
@@ -551,6 +589,7 @@ export async function publishWeek(
   const saved = await commitMutation();
   if (!saved.ok) return saved;
   return { ok: true, published };
+  });
 }
 
 export function copyPreviousWeek(
@@ -565,7 +604,13 @@ export function copyPreviousWeek(
     existing: shifts,
     createId: (index) => `shift_${Date.now()}_${index}`,
   });
-  if (result.created.length === 0) {
+  const upcoming = result.created.filter(
+    (shift) => !isPastShift(shift, new Date(), businessZone()),
+  );
+  if (result.created.length > 0 && upcoming.length === 0) {
+    return { ok: false, reason: "Those shifts would already be over. Open a later week and copy again." };
+  }
+  if (upcoming.length === 0) {
     return {
       ok: false,
       reason:
@@ -574,10 +619,10 @@ export function copyPreviousWeek(
           : "Last week has no shifts to copy.",
     };
   }
-  shifts = [...shifts, ...result.created];
+  shifts = [...shifts, ...upcoming];
   const saved = await commitMutation();
   if (!saved.ok) return saved;
-  return { ok: true, created: result.created.length, skipped: result.skipped };
+  return { ok: true, created: upcoming.length, skipped: result.skipped };
   });
 }
 
@@ -652,8 +697,14 @@ export async function selectShift(
   const actor = remoteActor(employeeId);
   if (actor && "error" in actor) return { ok: false, reason: actor.error };
   if (actor) {
+    // Finished shifts cannot overlap this one and must not use up the booking limit.
+    const upcomingIds = new Set(
+      shifts
+        .filter((item) => !isPastShift(item, new Date(), businessZone()))
+        .map((item) => item.id),
+    );
     const knownIds = signups
-      .filter((signup) => signup.employeeId === actor.employeeId)
+      .filter((signup) => signup.employeeId === actor.employeeId && upcomingIds.has(signup.shiftId))
       .map((signup) => signup.id);
     const result = await bookShiftRemote(
       actor.companyId,
@@ -680,7 +731,7 @@ export async function selectShift(
     memberEmployeeId: employeeId,
     shiftId,
     now: Date.now(),
-    opening: openingFromShift(shift, signupsForShift(signups, shiftId).length),
+    opening: openingFromShift(shift, signupsForShift(signups, shiftId).length, businessZone()),
     signupExists: Boolean(getSignupForShift(shiftId, employeeId)),
     held: localHeld(employeeId).filter((item) => item.shiftId !== shiftId),
   });
@@ -741,7 +792,7 @@ export async function leaveShift(
     memberEmployeeId: employeeId,
     shiftId,
     now: Date.now(),
-    opening: openingFromShift(shift, signupsForShift(signups, shiftId).length),
+    opening: openingFromShift(shift, signupsForShift(signups, shiftId).length, businessZone()),
     signupExists: Boolean(getSignupForShift(shiftId, employeeId)),
   });
   if (!decision.ok) return { ok: false, reason: decision.reason };
@@ -790,7 +841,7 @@ export async function confirmShift(
     ...localScope(employeeId),
     memberEmployeeId: employeeId,
     now: Date.now(),
-    opening: shift ? openingFromShift(shift, signupsForShift(signups, shiftId).length) : null,
+    opening: shift ? openingFromShift(shift, signupsForShift(signups, shiftId).length, businessZone()) : null,
     signup: existing ? storedSignup(existing) : null,
   });
   if (!decision.ok) return { ok: false, reason: decision.reason };
@@ -818,8 +869,10 @@ export function submitHours(
       return { ok: false, reason: "Enter hours after the shift ends." };
     }
 
-    const signup = getSignupForShift(input.shiftId, employeeId);
-    if (!signup) {
+    const onShift =
+      Boolean(getSignupForShift(input.shiftId, employeeId)) ||
+      (shift.assigneeIds ?? []).includes(employeeId);
+    if (!onShift) {
       return { ok: false, reason: "You were not on this shift." };
     }
     if (hoursForSignup(hours, input.shiftId, employeeId)) {
@@ -827,7 +880,7 @@ export function submitHours(
     }
 
     const entry: HoursEntry = {
-      id: `hours_${Date.now()}`,
+      id: uniqueId("hours"),
       shiftId: input.shiftId,
       employeeId,
       startTime: input.startTime,

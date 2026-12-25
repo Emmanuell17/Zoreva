@@ -186,3 +186,36 @@ test("availability rules can turn a blocker into a warning but cannot ignore an 
   assert.equal(result.blockers.some((item) => item.code === "time-off"), false);
   assert.equal(result.warnings.some((item) => item.code === "time-off"), true);
 });
+
+test("overnight availability carries past midnight into the next day", () => {
+  // 26 October 2026 is a Monday.
+  const night = shift({ id: "night", date: "2026-10-26", startTime: "22:00", endTime: "06:00" });
+  const covered = assignmentConflicts({
+    employeeId: "sam",
+    shift: night,
+    shifts: [night],
+    signups: [],
+    availability: [windowFor({ startTime: "22:00", endTime: "06:00" })],
+  });
+  assert.equal(covered.warnings.length, 0);
+
+  const tuesdayEarly = shift({ id: "early", date: "2026-10-27", startTime: "02:00", endTime: "05:00" });
+  const blocked = assignmentConflicts({
+    employeeId: "sam",
+    shift: tuesdayEarly,
+    shifts: [tuesdayEarly],
+    signups: [],
+    availability: [windowFor({ available: false, startTime: "22:00", endTime: "06:00" })],
+  });
+  assert.equal(blocked.blockers[0]?.code, "unavailable");
+
+  const tuesdayLater = shift({ id: "later", date: "2026-10-27", startTime: "06:00", endTime: "10:00" });
+  const free = assignmentConflicts({
+    employeeId: "sam",
+    shift: tuesdayLater,
+    shifts: [tuesdayLater],
+    signups: [],
+    availability: [windowFor({ available: false, startTime: "22:00", endTime: "06:00" })],
+  });
+  assert.equal(free.blockers.length, 0);
+});

@@ -59,9 +59,7 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const configured = isFirebaseConfigured();
   const [user, setUser] = useState<User | null>(null);
-  const [role, setRoleState] = useState<Role | null>(() =>
-    typeof window === "undefined" ? null : getStoredRole(),
-  );
+  const [role, setRoleState] = useState<Role | null>(null);
   const [loading, setLoading] = useState(configured);
   const [ready, setReady] = useState(!configured);
   const [redirectError, setRedirectError] = useState<string | null>(null);
@@ -108,7 +106,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useLayoutEffect(() => {
     const stored = getStoredRole();
     if (stored && stored !== role) {
-      // Keep the first paint aligned with the role already stored on this device.
+      // The server cannot know this, so it is read after hydration.
       queueMicrotask(() => setRoleState(stored));
     }
     syncLocalWorkspace(stored ?? role, user?.uid, user?.email);

@@ -21,12 +21,11 @@ export function PageHeader({
       )}
     >
       <div className="min-w-0">
-        {/* Title already appears in the mobile navbar; show it from md up. */}
-        <h2 className="hidden text-xl font-medium tracking-tight text-foreground md:block">
+        <h2 className="text-2xl font-extrabold tracking-tight text-foreground">
           {title}
         </h2>
         {description ? (
-          <p className="max-w-2xl text-sm leading-relaxed text-zinc-400 md:mt-1.5">
+          <p className="max-w-2xl text-base leading-relaxed text-muted mt-1">
             {description}
           </p>
         ) : null}

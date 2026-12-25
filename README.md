@@ -69,7 +69,7 @@ This is a portfolio product, not a production multi-tenant SaaS. It is written s
 | Domain modeling | Shifts, signups, hours, companies, templates as typed entities |
 | State | In-memory store + `useSyncExternalStore`, synced to Firestore and cached in `localStorage` |
 | Auth | Firebase Google sign-in with popup, redirect fallback, and return-to routing |
-| UX | Dark, large-tap mobile UI; field-level validation; empty/loading states |
+| UX | Light, large-tap mobile UI; field-level validation; empty/loading states |
 | Honesty about scope | Client-side domain rules today; roles still live on the device |
 
 ---
@@ -119,7 +119,7 @@ Without Firebase env vars the UI still loads, which keeps local browsing and UI 
 | UI | React 19 |
 | Framework | Next.js 16 (App Router, webpack dev server) |
 | Language | TypeScript |
-| Styling | Tailwind CSS 4, Geist fonts, dark theme |
+| Styling | Tailwind CSS 4, Schibsted Grotesk, light theme with shifts coloured by time of day |
 | Auth | Firebase Authentication (Google) |
 | Domain data | Typed in-memory services + Firestore workspaces |
 | Backend | Firebase Auth + Cloud Firestore |
@@ -177,6 +177,7 @@ Open [http://localhost:3000](http://localhost:3000). The public site is [https:/
 On the free tier Google may use submitted data to improve its products. Turn on billing for the AI Studio project if uploaded rosters must stay out of that.
 
 ```bash
+npm test
 npm run test:advisor
 npm run lint
 npm run build

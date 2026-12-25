@@ -21,16 +21,21 @@ export function AdminHoursPanel() {
   const loading = useInitialLoading();
   const { shifts, hours } = useSchedule();
 
-  const entries = [...hours].sort(
-    (a, b) =>
-      new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime(),
-  );
+  const entries = hours
+    .flatMap((entry) => {
+      const shift = shifts.find((item) => item.id === entry.shiftId);
+      return shift ? [{ entry, shift }] : [];
+    })
+    .sort(
+      (a, b) =>
+        new Date(b.entry.submittedAt).getTime() - new Date(a.entry.submittedAt).getTime(),
+    );
 
   return (
     <div>
       <PageHeader
         title="Hours"
-        description="Hours employees entered after their shifts."
+        description="What people worked, next to what was planned."
       />
 
       {loading ? (
@@ -45,9 +50,7 @@ export function AdminHoursPanel() {
       ) : (
         <>
           <ul className="grid gap-3 md:hidden">
-            {entries.map((entry) => {
-              const shift = shifts.find((item) => item.id === entry.shiftId);
-              if (!shift) return null;
+            {entries.map(({ entry, shift }) => {
               const scheduled = formatTimeRange(shift.startTime, shift.endTime);
               const worked = formatTimeRange(entry.startTime, entry.endTime);
 
@@ -59,18 +62,18 @@ export function AdminHoursPanel() {
                   <p className="text-sm font-medium text-foreground">
                     {getEmployeeName(entry.employeeId)}
                   </p>
-                  <p className="mt-0.5 text-xs text-zinc-400">
+                  <p className="mt-0.5 text-xs text-muted">
                     {formatDayLabel(shift.date)} · {shift.label ?? "Shift"}
                   </p>
-                  <p className="mt-2 text-xs text-zinc-500">
+                  <p className="mt-2 text-xs text-muted">
                     Scheduled {scheduled} · Entered {worked}
                   </p>
-                  <p className="mt-1 text-xs text-zinc-600">
+                  <p className="mt-1 text-xs text-muted">
                     {formatHourCount(hoursBetween(entry.startTime, entry.endTime))}{" "}
                     entered
                   </p>
                   {entry.note ? (
-                    <p className="mt-2 text-xs text-zinc-500">{entry.note}</p>
+                    <p className="mt-2 text-xs text-muted">{entry.note}</p>
                   ) : null}
                 </li>
               );
@@ -89,16 +92,14 @@ export function AdminHoursPanel() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {entries.map((entry) => {
-                  const shift = shifts.find((item) => item.id === entry.shiftId);
-                  if (!shift) return null;
+                {entries.map(({ entry, shift }) => {
 
                   return (
                     <TableRow key={entry.id}>
                       <TableCell className="font-medium text-foreground">
                         {getEmployeeName(entry.employeeId)}
                         {entry.note ? (
-                          <p className="mt-1 text-xs font-normal text-zinc-500">
+                          <p className="mt-1 text-xs font-normal text-muted">
                             {entry.note}
                           </p>
                         ) : null}

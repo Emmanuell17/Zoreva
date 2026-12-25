@@ -4,39 +4,36 @@ import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Modal } from "@/components/ui/modal";
-import { useSchedule } from "@/hooks/use-schedule";
-import { defaultSelectedDays, shiftsToCreate } from "@/lib/shifts/create-defaults";
+import { Notice } from "@/components/ui/notice";
+import { formatDay } from "@/lib/format-day";
+import { formatWeekRange, weekDayKeys, weekStartKey } from "@/lib/rota/week";
+import type { CreateShiftInput } from "@/lib/services/schedule";
+import { getScheduleSnapshot } from "@/lib/services/schedule";
 import { getShiftPresets } from "@/lib/shift-presets";
+import { shiftTone, toneBlock } from "@/lib/shift-tone";
 import { calendarDayKey, isSameShiftSlot, signupsForShift } from "@/lib/shift-utils";
-import { cn } from "@/lib/utils";
+import { defaultSelectedDays, shiftsToCreate } from "@/lib/shifts/create-defaults";
+import { cn, formatTimeRange } from "@/lib/utils";
 import {
-  hasFieldErrors,
   validateFutureDate,
   validateOptionalNote,
   validateSlots,
   validateTimeRange,
-  type FieldErrors,
 } from "@/lib/validation";
-import type { CreateShiftInput } from "@/lib/services/schedule";
-import { getScheduleSnapshot } from "@/lib/services/schedule";
 import type { Shift } from "@/types";
 
+type SaveResult = { ok: true } | { ok: false; reason: string };
+
 type CreateShiftFormProps = {
-  open: boolean;
   onClose: () => void;
-  onCreate: (
-    input: CreateShiftInput[],
-  ) => Promise<{ ok: true } | { ok: false; reason: string }>;
+  onCreate: (input: CreateShiftInput[]) => Promise<SaveResult>;
+  onUpdate: (shiftId: string, input: CreateShiftInput) => Promise<SaveResult>;
   shift?: Shift | null;
-  onUpdate?: (
-    shiftId: string,
-    input: CreateShiftInput,
-  ) => Promise<{ ok: true } | { ok: false; reason: string }>;
-  initialDate?: string;
+  /** The day the manager started from. Its week supplies the other days. */
+  initialDate: string;
 };
 
-type FormState = {
-  date: string;
+type ShiftDraft = {
   startTime: string;
   endTime: string;
   slots: string;
@@ -44,601 +41,367 @@ type FormState = {
   note: string;
 };
 
-type CreateShiftFields = "date" | "startTime" | "endTime" | "slots" | "note";
-
-function toDateValue(date: Date): string {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
+function draftError(draft: ShiftDraft): string | undefined {
+  const range = validateTimeRange(draft.startTime, draft.endTime);
+  return (
+    range.startTime ||
+    range.endTime ||
+    validateSlots(draft.slots) ||
+    validateOptionalNote(draft.note)
+  );
 }
 
-function upcomingDays(count = 7): Array<{ value: string; label: string }> {
-  return Array.from({ length: count }, (_, index) => {
-    const date = new Date();
-    date.setHours(12, 0, 0, 0);
-    date.setDate(date.getDate() + index);
-    return dayOption(toDateValue(date));
-  });
-}
-
-function dayOption(value: string): { value: string; label: string } {
-  const date = new Date(`${value}T12:00:00`);
-  const weekday = date.toLocaleDateString("en-US", {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-  });
+function draftToInput(date: string, draft: ShiftDraft): CreateShiftInput {
   return {
-    value,
-    label: value === todayDate() ? `Today · ${weekday}` : weekday,
+    date,
+    startTime: draft.startTime,
+    endTime: draft.endTime,
+    slots: Number(draft.slots),
+    label: draft.label.trim() || null,
+    note: draft.note.trim() || null,
+    positions: [],
   };
 }
 
-function createDayChoices(initialDate?: string): Array<{ value: string; label: string }> {
-  const days = upcomingDays();
-  if (
-    initialDate &&
-    !validateFutureDate(initialDate) &&
-    !days.some((day) => day.value === initialDate)
-  ) {
-    days.push(dayOption(initialDate));
-    days.sort((left, right) => left.value.localeCompare(right.value));
+/** Mount this only while it is open, so every opening starts fresh. */
+export function CreateShiftForm(props: CreateShiftFormProps) {
+  return props.shift ? <EditForm {...props} shift={props.shift} /> : <CreateForm {...props} />;
+}
+
+function useSubmit(onClose: () => void) {
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const lock = useRef(false);
+
+  async function submit(work: () => Promise<SaveResult>) {
+    if (lock.current) return;
+    lock.current = true;
+    setSaving(true);
+    setError(null);
+    let done = false;
+    try {
+      const result = await work();
+      if (result.ok) done = true;
+      else setError(result.reason);
+    } catch {
+      setError("Could not save the shift. Check your connection and try again.");
+    } finally {
+      lock.current = false;
+      setSaving(false);
+    }
+    if (done) onClose();
   }
-  return days;
+
+  function close() {
+    if (!lock.current) onClose();
+  }
+
+  return { saving, error, setError, submit, close };
 }
 
-function initialSelectedDays(
-  days: Array<{ value: string }>,
-  initialDate?: string,
-): string[] {
-  return defaultSelectedDays(
-    days.map((day) => day.value),
-    initialDate,
+function CreateForm({ onClose, onCreate, initialDate }: CreateShiftFormProps) {
+  const today = calendarDayKey(new Date());
+  const week = weekStartKey(initialDate);
+  const days = weekDayKeys(week);
+  const openDays = days.filter((day) => day >= today);
+  const presets = getShiftPresets();
+  const [selectedDays, setSelectedDays] = useState(() => defaultSelectedDays(openDays, initialDate));
+  const [selectedPresets, setSelectedPresets] = useState<number[]>([0]);
+  const [presetSlots, setPresetSlots] = useState(() => presets.map((preset) => String(preset.slots)));
+  const [custom, setCustom] = useState<ShiftDraft | null>(null);
+  const { saving, error, setError, submit, close } = useSubmit(onClose);
+
+  const count = shiftsToCreate({
+    severalDays: true,
+    selectedDayCount: selectedDays.length,
+    presetCount: selectedPresets.length + (custom ? 1 : 0),
+  });
+
+  function handleSubmit(event: React.FormEvent) {
+    event.preventDefault();
+    const drafts: ShiftDraft[] = presets.flatMap((preset, index) =>
+      selectedPresets.includes(index)
+        ? [
+            {
+              startTime: preset.startTime,
+              endTime: preset.endTime,
+              slots: presetSlots[index] ?? "",
+              label: preset.label,
+              note: "",
+            },
+          ]
+        : [],
+    );
+    if (custom) drafts.push(custom);
+
+    const invalid = drafts.map(draftError).find(Boolean);
+    if (invalid) {
+      setError(invalid);
+      return;
+    }
+
+    void submit(async () => {
+      const inputs = selectedDays.flatMap((date) => drafts.map((draft) => draftToInput(date, draft)));
+      const existing = getScheduleSnapshot().shifts;
+      const fresh = inputs.filter(
+        (input) => !existing.some((shift) => isSameShiftSlot(shift, input)),
+      );
+      if (fresh.length === 0) {
+        return { ok: false, reason: "Those shifts are already in this week." };
+      }
+      return onCreate(fresh);
+    });
+  }
+
+  return (
+    <Modal open onClose={close} title="Add shifts" description={`Week of ${formatWeekRange(week)}`}>
+      <form onSubmit={handleSubmit} noValidate className="grid gap-5">
+        <fieldset>
+          <legend className="mb-1.5 text-sm font-medium text-soft">Days</legend>
+          <div className="grid grid-cols-7 gap-1.5">
+            {days.map((day) => {
+              const selected = selectedDays.includes(day);
+              return (
+                <button
+                  key={day}
+                  type="button"
+                  aria-pressed={selected}
+                  aria-label={formatDay(day, { weekday: "long", day: "numeric", month: "long" })}
+                  disabled={day < today}
+                  onClick={() =>
+                    setSelectedDays((current) =>
+                      selected ? current.filter((item) => item !== day) : [...current, day],
+                    )
+                  }
+                  className={cn(
+                    "flex min-h-14 flex-col items-center justify-center rounded-md border text-sm transition-colors",
+                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-night disabled:opacity-35",
+                    selected
+                      ? "border-foreground bg-foreground text-white"
+                      : "border-border text-soft hover:border-muted",
+                  )}
+                >
+                  <span>{formatDay(day, { weekday: "short" }).slice(0, 2)}</span>
+                  <span className="font-bold">{formatDay(day, { day: "numeric" })}</span>
+                </button>
+              );
+            })}
+          </div>
+        </fieldset>
+
+        <fieldset>
+          <legend className="mb-1.5 text-sm font-medium text-soft">Shifts</legend>
+          <div className="grid gap-2">
+            {presets.map((preset, index) => {
+              const selected = selectedPresets.includes(index);
+              return (
+                <div
+                  key={`${preset.label}-${index}`}
+                  className={cn(
+                    "flex items-center gap-3 rounded-md border p-2",
+                    selected ? "border-foreground" : "border-border",
+                  )}
+                >
+                  <label className="flex min-h-10 min-w-0 flex-1 cursor-pointer items-center gap-3">
+                    <input
+                      type="checkbox"
+                      checked={selected}
+                      onChange={() =>
+                        setSelectedPresets((current) =>
+                          selected ? current.filter((item) => item !== index) : [...current, index],
+                        )
+                      }
+                      className="ml-1 h-5 w-5 shrink-0 accent-foreground"
+                    />
+                    <span
+                      className={cn(
+                        "shrink-0 rounded px-2 py-1 text-sm font-semibold",
+                        toneBlock[shiftTone(preset.startTime)],
+                      )}
+                    >
+                      {formatTimeRange(preset.startTime, preset.endTime)}
+                    </span>
+                    <span className="truncate font-medium">{preset.label}</span>
+                  </label>
+                  {selected ? (
+                    <PeopleCount
+                      label={`People on ${preset.label}`}
+                      value={presetSlots[index] ?? ""}
+                      onChange={(value) =>
+                        setPresetSlots((current) =>
+                          current.map((item, position) => (position === index ? value : item)),
+                        )
+                      }
+                    />
+                  ) : null}
+                </div>
+              );
+            })}
+
+            {custom ? (
+              <div className="grid gap-3 rounded-md border border-foreground p-3">
+                <DraftFields draft={custom} onChange={setCustom} />
+                <Button size="sm" variant="ghost" className="justify-self-start" onClick={() => setCustom(null)}>
+                  Remove this shift
+                </Button>
+              </div>
+            ) : (
+              <Button
+                variant="ghost"
+                className="justify-self-start"
+                onClick={() =>
+                  setCustom({ startTime: "", endTime: "", slots: "1", label: "", note: "" })
+                }
+              >
+                Add another time
+              </Button>
+            )}
+          </div>
+        </fieldset>
+
+        {error ? <Notice tone="error" className="mb-0">{error}</Notice> : null}
+
+        <Button type="submit" size="lg" loading={saving} disabled={count === 0}>
+          {count === 0
+            ? "Choose a day and a shift"
+            : `Add ${count} ${count === 1 ? "shift" : "shifts"} as draft`}
+        </Button>
+      </form>
+    </Modal>
   );
 }
 
-function todayDate(): string {
-  return toDateValue(new Date());
-}
-
-function getDefaultFormState(date?: string): FormState {
-  const preset = getShiftPresets()[0];
-  return {
-    date: date || todayDate(),
-    startTime: preset.startTime,
-    endTime: preset.endTime,
-    slots: String(preset.slots),
-    label: preset.label,
-    note: "",
-  };
-}
-
-type PresetTimes = Record<string, { startTime: string; endTime: string }>;
-
-function timesFromPresets(): PresetTimes {
-  return Object.fromEntries(
-    getShiftPresets().map((preset) => [
-      preset.label,
-      { startTime: preset.startTime, endTime: preset.endTime },
-    ]),
-  );
-}
-
-function formStateFromShift(shift: Shift): FormState {
-  return {
-    date: calendarDayKey(shift.date),
+function EditForm({ onClose, onUpdate, shift }: CreateShiftFormProps & { shift: Shift }) {
+  const [date, setDate] = useState(calendarDayKey(shift.date));
+  const [draft, setDraft] = useState<ShiftDraft>({
     startTime: shift.startTime,
     endTime: shift.endTime,
     slots: String(shift.slots),
     label: shift.label ?? "",
     note: shift.note ?? "",
-  };
-}
+  });
+  const { saving, error, setError, submit, close } = useSubmit(onClose);
 
-export function CreateShiftForm({
-  open,
-  onClose,
-  onCreate,
-  shift = null,
-  onUpdate,
-  initialDate,
-}: CreateShiftFormProps) {
-  const editing = Boolean(shift);
-  const days = editing ? upcomingDays() : createDayChoices(initialDate);
-  const presets = getShiftPresets();
-  const { signups } = useSchedule();
-  const [severalDays, setSeveralDays] = useState(false);
-  const [selectedDays, setSelectedDays] = useState<string[]>(() =>
-    editing ? [] : initialSelectedDays(createDayChoices(initialDate), initialDate),
-  );
-  const [selectedPresets, setSelectedPresets] = useState<string[]>([]);
-  const [presetTimes, setPresetTimes] = useState<PresetTimes>(timesFromPresets);
-  const [presetTimeErrors, setPresetTimeErrors] = useState<Record<string, string>>({});
-  const [form, setForm] = useState<FormState>(() =>
-    shift ? formStateFromShift(shift) : getDefaultFormState(initialDate),
-  );
-  const [errors, setErrors] = useState<FieldErrors<CreateShiftFields>>({});
-  const [touched, setTouched] = useState<Partial<Record<CreateShiftFields, boolean>>>({});
-  const [submitting, setSubmitting] = useState(false);
-  const submittingRef = useRef(false);
-  const [notice, setNotice] = useState<string | null>(null);
-
-  function updateField<K extends keyof FormState>(key: K, value: FormState[K]) {
-    const nextForm = { ...form, [key]: value };
-    setForm(nextForm);
-    if (touched[key as CreateShiftFields] || errors[key as CreateShiftFields]) {
-      setErrors(validateCreateShift(nextForm));
-    }
-  }
-
-  function toggleDay(value: string) {
-    setSelectedDays((current) =>
-      current.includes(value)
-        ? current.filter((item) => item !== value)
-        : [...current, value],
-    );
-  }
-
-  function togglePreset(label: string) {
-    setSelectedPresets((current) =>
-      current.includes(label)
-        ? current.filter((item) => item !== label)
-        : [...current, label],
-    );
-    setPresetTimeErrors({});
-  }
-
-  function validateSelectedPresetTimes() {
-    const next: Record<string, string> = {};
-    for (const label of selectedPresets) {
-      const preset = presets.find((item) => item.label === label);
-      const times = presetTimes[label] ?? preset;
-      if (!times) continue;
-      const range = validateTimeRange(times.startTime, times.endTime);
-      if (range.startTime) next[`${label}-startTime`] = range.startTime;
-      if (range.endTime) next[`${label}-endTime`] = range.endTime;
-    }
-    return next;
-  }
-
-  function validateCreateShift(nextForm: FormState = form) {
-    const timeErrors = validateTimeRange(nextForm.startTime, nextForm.endTime);
-
-    const usingPresets = !editing && selectedPresets.length > 0;
-    return {
-      date: severalDays && !editing ? undefined : validateFutureDate(nextForm.date),
-      startTime: (severalDays || usingPresets) && !editing ? undefined : timeErrors.startTime,
-      endTime: (severalDays || usingPresets) && !editing ? undefined : timeErrors.endTime,
-      slots: validateSlots(nextForm.slots),
-      note: validateOptionalNote(nextForm.note),
-    } satisfies FieldErrors<CreateShiftFields>;
-  }
-
-  function handleClose() {
-    if (submittingRef.current) return;
-    setForm(getDefaultFormState());
-    setSeveralDays(false);
-    setSelectedDays(initialSelectedDays(days, initialDate));
-    setSelectedPresets([]);
-    setPresetTimes(timesFromPresets());
-    setPresetTimeErrors({});
-    setErrors({});
-    setTouched({});
-    setSubmitting(false);
-    setNotice(null);
-    onClose();
-  }
-
-  async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
+  function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
-    if (submittingRef.current) return;
-    setTouched({
-      date: true,
-      startTime: true,
-      endTime: true,
-      slots: true,
-      note: true,
-    });
-
-    const nextErrors = validateCreateShift();
-    setErrors(nextErrors);
-    setNotice(null);
-    if (hasFieldErrors(nextErrors)) {
-      const hidden = !editing ? nextErrors.date : undefined;
-      if (hidden) setNotice(hidden);
+    const invalid = validateFutureDate(date) || draftError(draft);
+    if (invalid) {
+      setError(invalid);
       return;
     }
-    if (!editing && severalDays && selectedDays.length === 0) {
-      setNotice("Pick at least one day.");
-      return;
-    }
-    if (!editing && severalDays && selectedPresets.length === 0) {
-      setNotice("Pick the times you want on those days.");
-      return;
-    }
-    if (!editing && selectedPresets.length > 0) {
-      const nextPresetErrors = validateSelectedPresetTimes();
-      setPresetTimeErrors(nextPresetErrors);
-      if (Object.values(nextPresetErrors).some(Boolean)) return;
-    }
-
-    submittingRef.current = true;
-    setSubmitting(true);
-    try {
-      const slots = Number(form.slots);
-      const note = form.note.trim() || null;
-      const positions = editing && shift ? [...(shift.positions ?? [])] : [];
-
-      if (editing && shift) {
-        const taken = signupsForShift(signups, shift.id).length;
-        if (slots < taken) {
-          setNotice(
-            `${taken} ${taken === 1 ? "person has" : "people have"} already chosen this shift. Keep at least ${taken} spots.`,
-          );
-          return;
-        }
-
-        const input: CreateShiftInput = {
-          date: form.date,
-          startTime: form.startTime,
-          endTime: form.endTime,
-          slots,
-          label: form.label.trim() || null,
-          note,
-          positions,
+    void submit(async () => {
+      const { shifts, signups } = getScheduleSnapshot();
+      const input = { ...draftToInput(date, draft), positions: [...(shift.positions ?? [])] };
+      const taken = signupsForShift(signups, shift.id).length;
+      if (input.slots < taken) {
+        return {
+          ok: false,
+          reason: `${taken} ${taken === 1 ? "person has" : "people have"} already chosen this shift. Keep at least ${taken} spots.`,
         };
-
-        const duplicate = getScheduleSnapshot().shifts.some(
-          (item) => item.id !== shift.id && isSameShiftSlot(item, input),
-        );
-        if (duplicate) {
-          setNotice("That shift already exists for this day and time.");
-          return;
-        }
-
-        const result = onUpdate ? await onUpdate(shift.id, input) : { ok: true as const };
-        if (!result.ok) {
-          setNotice(result.reason);
-          return;
-        }
-
-        submittingRef.current = false;
-        handleClose();
-        return;
       }
-
-      const dates = severalDays ? selectedDays : [form.date];
-      const selectedTimes = selectedPresets.flatMap((presetLabel) => {
-        const preset = presets.find((item) => item.label === presetLabel);
-        if (!preset) return [];
-        const times = presetTimes[presetLabel] ?? preset;
-        return [
-          {
-            ...preset,
-            startTime: times.startTime,
-            endTime: times.endTime,
-          },
-        ];
-      });
-
-      const inputs: CreateShiftInput[] =
-        !editing && selectedTimes.length > 0
-          ? dates.flatMap((date) =>
-              selectedTimes.map((preset) => ({
-                date,
-                startTime: preset.startTime,
-                endTime: preset.endTime,
-                slots,
-                label: preset.label,
-                note,
-                positions,
-              })),
-            )
-          : [
-              {
-                date: form.date,
-                startTime: form.startTime,
-                endTime: form.endTime,
-                slots,
-                label: form.label.trim() || null,
-                note,
-                positions,
-              },
-            ];
-
-      const currentShifts = getScheduleSnapshot().shifts;
-      const fresh = inputs.filter(
-        (input) => !currentShifts.some((item) => isSameShiftSlot(item, input)),
-      );
-      const duplicateCount = inputs.length - fresh.length;
-
-      if (fresh.length === 0 && duplicateCount > 0) {
-        setNotice(
-          severalDays || selectedTimes.length > 0
-            ? "Those shifts are already on the week."
-            : "That shift already exists for this day and time.",
-        );
-        return;
+      if (shifts.some((item) => item.id !== shift.id && isSameShiftSlot(item, input))) {
+        return { ok: false, reason: "That shift already exists for this day and time." };
       }
-
-      const created = await onCreate(fresh);
-      if (!created.ok) {
-        setNotice(created.reason);
-        return;
-      }
-
-      if (duplicateCount > 0) {
-        setNotice(
-          `Added ${fresh.length}. ${duplicateCount} already existed and ${duplicateCount === 1 ? "was" : "were"} skipped.`,
-        );
-        return;
-      }
-
-      submittingRef.current = false;
-      handleClose();
-    } finally {
-      submittingRef.current = false;
-      setSubmitting(false);
-    }
+      return onUpdate(shift.id, input);
+    });
   }
-
-  const createCount = editing
-    ? 1
-    : shiftsToCreate({
-        severalDays,
-        selectedDayCount: selectedDays.length,
-        presetCount: selectedPresets.length,
-      });
-  const dayChoices =
-    editing || !form.date || days.some((day) => day.value === form.date)
-      ? days
-      : [...days, dayOption(form.date)].sort((left, right) => left.value.localeCompare(right.value));
 
   return (
-    <Modal
-      open={open}
-      onClose={handleClose}
-      title={editing ? "Edit shift" : "Create shifts"}
-      description={
-        editing
-          ? "Change the day, time, name, or how many people are needed."
-          : severalDays
-            ? "Choose the days and times. Each combination is its own draft shift."
-            : "Add one draft shift. Turn on several days only when you mean to."
-      }
-    >
-      <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-4">
-        {editing ? (
-          <>
-            <Input
-              label="Date"
-              name="date"
-              type="date"
-              value={form.date}
-              error={touched.date ? errors.date : undefined}
-              onChange={(event) => updateField("date", event.target.value)}
-              onBlur={() => setTouched((current) => ({ ...current, date: true }))}
-            />
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <Input
-                label="Start"
-                name="startTime"
-                type="time"
-                value={form.startTime}
-                error={touched.startTime ? errors.startTime : undefined}
-                onChange={(event) => updateField("startTime", event.target.value)}
-                onBlur={() =>
-                  setTouched((current) => ({ ...current, startTime: true }))
-                }
-              />
-              <Input
-                label="End"
-                name="endTime"
-                type="time"
-                value={form.endTime}
-                hint="An earlier end time finishes the next morning."
-                error={touched.endTime ? errors.endTime : undefined}
-                onChange={(event) => updateField("endTime", event.target.value)}
-                onBlur={() =>
-                  setTouched((current) => ({ ...current, endTime: true }))
-                }
-              />
-            </div>
-          </>
-        ) : (
-          <>
-            <button
-              type="button"
-              onClick={() => {
-                setSeveralDays((current) => {
-                  const next = !current;
-                  if (next) {
-                    const day = form.date || todayDate();
-                    setSelectedDays(dayChoices.some((item) => item.value === day) ? [day] : initialSelectedDays(dayChoices));
-                  }
-                  return next;
-                });
-              }}
-              className={cn(
-                "rounded-md border px-3 py-2 text-left text-sm",
-                severalDays
-                  ? "border-zinc-500 bg-zinc-900 text-foreground"
-                  : "border-border text-zinc-400",
-              )}
-            >
-              {severalDays ? "Creating one shift for each chosen day" : "Add this shift on more than one day"}
-            </button>
-            {severalDays ? (
-              <div className="flex flex-col gap-1.5">
-                <p className="text-xs font-medium text-zinc-400">Days</p>
-                <div className="grid grid-cols-2 gap-2">
-                  {dayChoices.map((day) => {
-                    const selected = selectedDays.includes(day.value);
-                    return (
-                      <button
-                        key={day.value}
-                        type="button"
-                        onClick={() => toggleDay(day.value)}
-                        className={cn(
-                          "rounded-md border px-3 py-2 text-left text-sm",
-                          selected
-                            ? "border-zinc-500 bg-zinc-900 text-foreground"
-                            : "border-border text-zinc-400",
-                        )}
-                      >
-                        {day.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            ) : (
-              <>
-                <Input
-                  label="Date"
-                  name="date"
-                  type="date"
-                  value={form.date}
-                  error={touched.date ? errors.date : undefined}
-                  onChange={(event) => updateField("date", event.target.value)}
-                  onBlur={() => setTouched((current) => ({ ...current, date: true }))}
-                />
-                {selectedPresets.length === 0 ? (
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <Input
-                      label="Start"
-                      name="startTime"
-                      type="time"
-                      value={form.startTime}
-                      error={touched.startTime ? errors.startTime : undefined}
-                      onChange={(event) => updateField("startTime", event.target.value)}
-                      onBlur={() => setTouched((current) => ({ ...current, startTime: true }))}
-                    />
-                    <Input
-                      label="End"
-                      name="endTime"
-                      type="time"
-                      value={form.endTime}
-                      hint="An earlier end time finishes the next morning."
-                      error={touched.endTime ? errors.endTime : undefined}
-                      onChange={(event) => updateField("endTime", event.target.value)}
-                      onBlur={() => setTouched((current) => ({ ...current, endTime: true }))}
-                    />
-                  </div>
-                ) : null}
-              </>
-            )}
-            <div className="flex flex-col gap-1.5">
-              <p className="text-xs font-medium text-zinc-400">Shifts</p>
-              <div className="flex flex-col gap-2">
-                {presets.map((preset) => {
-                  const selected = selectedPresets.includes(preset.label);
-                  const times = presetTimes[preset.label] ?? preset;
-                  const timeError =
-                    presetTimeErrors[`${preset.label}-startTime`] ||
-                    presetTimeErrors[`${preset.label}-endTime`];
-                  return (
-                    <button
-                      key={preset.label}
-                      type="button"
-                      onClick={() => togglePreset(preset.label)}
-                      className={cn(
-                        "rounded-md border px-3 py-2 text-left text-sm",
-                        selected
-                          ? "border-zinc-500 bg-zinc-900 text-foreground"
-                          : "border-border text-zinc-400",
-                      )}
-                    >
-                      <span className="block font-medium">{preset.label}</span>
-                      <span className="mt-0.5 block text-xs text-zinc-500">
-                        {times.startTime} – {times.endTime}
-                      </span>
-                      {timeError ? (
-                        <span className="mt-1 block text-xs text-red-400">
-                          {timeError}
-                        </span>
-                      ) : null}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </>
-        )}
-
+    <Modal open onClose={close} title="Edit shift">
+      <form onSubmit={handleSubmit} noValidate className="grid gap-4">
         <Input
-          label="How many people"
+          label="Date"
+          name="date"
+          type="date"
+          value={date}
+          onChange={(event) => setDate(event.target.value)}
+        />
+        <DraftFields draft={draft} onChange={setDraft} />
+        {error ? <Notice tone="error" className="mb-0">{error}</Notice> : null}
+        <Button type="submit" size="lg" loading={saving}>
+          Save shift
+        </Button>
+      </form>
+    </Modal>
+  );
+}
+
+function DraftFields({
+  draft,
+  onChange,
+}: {
+  draft: ShiftDraft;
+  onChange: (draft: ShiftDraft) => void;
+}) {
+  const overnight = Boolean(draft.endTime) && draft.endTime < draft.startTime;
+  return (
+    <>
+      <div className="grid grid-cols-2 gap-3">
+        <Input
+          label="Start"
+          name="startTime"
+          type="time"
+          value={draft.startTime}
+          onChange={(event) => onChange({ ...draft, startTime: event.target.value })}
+        />
+        <Input
+          label="End"
+          name="endTime"
+          type="time"
+          value={draft.endTime}
+          hint={overnight ? "Ends the next morning" : undefined}
+          onChange={(event) => onChange({ ...draft, endTime: event.target.value })}
+        />
+      </div>
+      <div className="grid grid-cols-[6rem_1fr] gap-3">
+        <Input
+          label="People"
           name="slots"
           type="number"
           min={1}
           max={50}
-          value={form.slots}
-          hint={editing ? undefined : "Spots on every shift you open."}
-          error={touched.slots ? errors.slots : undefined}
-          onChange={(event) => updateField("slots", event.target.value)}
-          onBlur={() => setTouched((current) => ({ ...current, slots: true }))}
+          value={draft.slots}
+          onChange={(event) => onChange({ ...draft, slots: event.target.value })}
         />
+        <Input
+          label="Name (optional)"
+          name="label"
+          maxLength={40}
+          value={draft.label}
+          onChange={(event) => onChange({ ...draft, label: event.target.value })}
+        />
+      </div>
+      <Input
+        label="Note for the team (optional)"
+        name="note"
+        value={draft.note}
+        onChange={(event) => onChange({ ...draft, note: event.target.value })}
+      />
+    </>
+  );
+}
 
-        {editing ? (
-          <>
-            <Input
-              label="Name (optional)"
-              name="label"
-              value={form.label}
-              onChange={(event) => updateField("label", event.target.value)}
-              placeholder="e.g. Morning"
-            />
-            <Input
-              label="Note (optional)"
-              name="note"
-              value={form.note}
-              error={touched.note ? errors.note : undefined}
-              onChange={(event) => updateField("note", event.target.value)}
-              onBlur={() => setTouched((current) => ({ ...current, note: true }))}
-            />
-          </>
-        ) : null}
-
-        {notice ? (
-          <p
-            role="alert"
-            className="rounded-md border border-amber-900/80 bg-amber-950/50 px-3 py-2 text-xs leading-relaxed text-amber-200"
-          >
-            {notice}
-          </p>
-        ) : null}
-
-        <div className="flex justify-end gap-2 pt-1">
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            disabled={submitting}
-            onClick={handleClose}
-          >
-            Cancel
-          </Button>
-          <Button type="submit" size="sm" loading={submitting} disabled={!editing && createCount === 0}>
-            {submitting
-              ? editing
-                ? "Saving…"
-                : "Creating…"
-              : editing
-                ? "Save shift"
-                : createCount > 1
-                  ? `Create ${createCount} shifts`
-                  : "Create shift"}
-          </Button>
-        </div>
-        {!editing ? (
-          <p className="text-right text-xs text-zinc-500" role="status">
-            {createCount === 0
-              ? "Pick at least one day and one time."
-              : `This will create ${createCount} ${createCount === 1 ? "shift" : "shifts"}.`}
-          </p>
-        ) : null}
-      </form>
-    </Modal>
+function PeopleCount({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <label className="flex shrink-0 items-center gap-2 text-sm text-muted">
+      <span aria-hidden>People</span>
+      <input
+        type="number"
+        min={1}
+        max={50}
+        aria-label={label}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        className="h-10 w-16 rounded-md border border-border bg-surface px-2 text-center font-semibold text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-night"
+      />
+    </label>
   );
 }

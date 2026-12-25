@@ -15,7 +15,6 @@ import {
   validateTimeRange,
   type FieldErrors,
 } from "@/lib/validation";
-import { cn } from "@/lib/utils";
 
 type ShiftDraft = {
   name: string;
@@ -28,15 +27,12 @@ type FormState = {
   companyName: string;
   managerName: string;
   email: string;
-  employeeCount: string;
-  shiftCount: string;
   shifts: ShiftDraft[];
 };
 
 const steps = [
   { title: "Your company", hint: "Who is using Zoreva." },
-  { title: "Team size", hint: "How many people and how many shifts in a day." },
-  { title: "Shift times", hint: "Name each shift and set the hours." },
+  { title: "Your usual shifts", hint: "Used as shortcuts when you plan a week." },
 ] as const;
 
 function draftFromIndex(index: number): ShiftDraft {
@@ -66,8 +62,6 @@ export function CompanySetupForm() {
     companyName: "",
     managerName: user?.displayName ?? "",
     email: user?.email ?? "",
-    employeeCount: "12",
-    shiftCount: "2",
     shifts: [draftFromIndex(0), draftFromIndex(1)],
   }));
   const [errors, setErrors] = useState<FieldErrors>({} as FieldErrors);
@@ -99,14 +93,6 @@ export function CompanySetupForm() {
       };
     }
 
-    if (index === 1) {
-      const shiftCountError = validateCount(form.shiftCount, "Number of shifts", 1, 6);
-      return {
-        employeeCount: validateCount(form.employeeCount, "Number of employees", 1, 200),
-        shiftCount: shiftCountError,
-      };
-    }
-
     const next: FieldErrors = {};
     form.shifts.forEach((shift, shiftIndex) => {
       const times = validateTimeRange(shift.startTime, shift.endTime);
@@ -132,19 +118,12 @@ export function CompanySetupForm() {
     }));
     if (hasFieldErrors(nextErrors)) return;
 
-    if (step === 1) {
-      setForm((current) => ({
-        ...current,
-        shifts: resizeShifts(current.shifts, Number(current.shiftCount)),
-      }));
-    }
-
     setStep((current) => Math.min(current + 1, steps.length - 1));
   }
 
   async function handleSubmit() {
     if (submitLock.current) return;
-    const nextErrors = validateStep(2);
+    const nextErrors = validateStep(1);
     setErrors(nextErrors);
     setFormError(null);
     if (hasFieldErrors(nextErrors)) return;
@@ -161,7 +140,7 @@ export function CompanySetupForm() {
           companyName: form.companyName,
           managerName,
           email: user?.email || email,
-          employeeCount: Number(form.employeeCount),
+          employeeCount: 1,
           shiftTemplates: form.shifts.map((shift) => ({
             name: shift.name,
             startTime: shift.startTime,
@@ -183,43 +162,11 @@ export function CompanySetupForm() {
 
   return (
     <div>
-      <div className="text-center">
-        <p className="text-xs font-medium tracking-wide text-zinc-500 uppercase">
-          First-time setup
-        </p>
-        <h1 className="mt-2 text-xl font-medium tracking-tight text-foreground">
-          Set up your company
-        </h1>
-        <p className="mt-2 text-sm leading-relaxed text-zinc-400">
-          A few details so Zoreva matches how your business already works.
-        </p>
-      </div>
-
-      <ol className="mt-6 flex items-center justify-center gap-2" aria-label="Setup steps">
-        {steps.map((item, index) => (
-          <li key={item.title} className="flex items-center gap-2">
-            <span
-              className={cn(
-                "flex h-6 w-6 items-center justify-center rounded-full text-xs font-medium",
-                index === step
-                  ? "bg-foreground text-background"
-                  : index < step
-                    ? "bg-zinc-700 text-foreground"
-                    : "bg-zinc-900 text-zinc-500",
-              )}
-            >
-              {index + 1}
-            </span>
-            {index < steps.length - 1 ? (
-              <span className="h-px w-6 bg-zinc-800" aria-hidden />
-            ) : null}
-          </li>
-        ))}
-      </ol>
-      <p className="mt-3 text-center text-sm text-zinc-400">
-        {steps[step].title}
-        <span className="mt-0.5 block text-xs text-zinc-600">{steps[step].hint}</span>
+      <p className="text-sm font-medium text-muted">
+        Step {step + 1} of {steps.length}
       </p>
+      <h1 className="mt-1 text-2xl font-extrabold tracking-tight">{steps[step].title}</h1>
+      <p className="mt-1 text-muted">{steps[step].hint}</p>
 
       <div className="mt-8 flex flex-col gap-4">
         {step === 0 ? (
@@ -253,51 +200,13 @@ export function CompanySetupForm() {
         ) : null}
 
         {step === 1 ? (
-          <>
-            <Input
-              label="How many employees"
-              name="employeeCount"
-              type="number"
-              min={1}
-              max={200}
-              value={form.employeeCount}
-              hint="You can add names later. This sets up the team size."
-              error={touched.employeeCount ? errors.employeeCount : undefined}
-              onChange={(event) => setField("employeeCount", event.target.value)}
-            />
-            <Input
-              label="How many different shifts in a day"
-              name="shiftCount"
-              type="number"
-              min={1}
-              max={6}
-              value={form.shiftCount}
-              hint="Example: Morning and Afternoon is 2."
-              error={touched.shiftCount ? errors.shiftCount : undefined}
-              onChange={(event) => {
-                const value = event.target.value;
-                setField("shiftCount", value);
-                const parsed = Number(value);
-                if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 6) {
-                  setForm((current) => ({
-                    ...current,
-                    shiftCount: value,
-                    shifts: resizeShifts(current.shifts, parsed),
-                  }));
-                }
-              }}
-            />
-          </>
-        ) : null}
-
-        {step === 2 ? (
           <div className="flex flex-col gap-5">
             {form.shifts.map((shift, index) => (
               <fieldset
                 key={`shift-${index}`}
-                className="rounded-md border border-border p-3"
+                className="rounded-lg border border-border bg-surface p-4"
               >
-                <legend className="px-1 text-xs font-medium text-zinc-400">
+                <legend className="px-1 text-sm font-medium text-muted">
                   Shift {index + 1}
                 </legend>
                 <div className="flex flex-col gap-3">
@@ -358,13 +267,43 @@ export function CompanySetupForm() {
                     onChange={(event) => updateShift(index, { slots: event.target.value })}
                   />
                 </div>
+                {form.shifts.length > 1 ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="mt-3"
+                    onClick={() =>
+                      setForm((current) => ({
+                        ...current,
+                        shifts: current.shifts.filter((_, position) => position !== index),
+                      }))
+                    }
+                  >
+                    Remove
+                  </Button>
+                ) : null}
               </fieldset>
             ))}
+            {form.shifts.length < 6 ? (
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() =>
+                  setForm((current) => ({
+                    ...current,
+                    shifts: resizeShifts(current.shifts, current.shifts.length + 1),
+                  }))
+                }
+              >
+                Add another shift
+              </Button>
+            ) : null}
           </div>
         ) : null}
 
         {formError ? (
-          <p role="alert" className="text-sm text-red-400">
+          <p role="alert" className="text-sm text-danger">
             {formError}
           </p>
         ) : null}
@@ -398,10 +337,10 @@ export function CompanySetupForm() {
       </div>
 
       {configured ? (
-        <p className="mt-6 text-center text-xs text-zinc-600">
+        <p className="mt-6 text-center text-xs text-muted">
           <button
             type="button"
-            className="underline-offset-4 hover:text-zinc-400 hover:underline"
+            className="underline-offset-4 hover:text-foreground hover:underline"
             onClick={() => void signOut().then(() => router.replace("/login"))}
           >
             Sign out
