@@ -697,6 +697,22 @@ service cloud.firestore {
           );
       }
 
+      function workedTimes(data) {
+        return data.startTime is string
+          && data.startTime.matches('^([01]?[0-9]|2[0-3]):[0-5][0-9]$')
+          && data.endTime is string
+          && data.endTime.matches('^([01]?[0-9]|2[0-3]):[0-5][0-9]$')
+          && data.startTime != data.endTime;
+      }
+
+      function sentHours(data) {
+        return workedTimes(data)
+          && data.note is string
+          && data.note.size() <= 500
+          && data.submittedAt is string
+          && data.submittedAt.size() < 40;
+      }
+
       match /hours/{hoursId} {
         allow read: if isManager(companyId)
           || (
@@ -704,6 +720,7 @@ service cloud.firestore {
             && resource.data.employeeId == memberData().employeeId
           );
 
+        // Once per person and shift, only by someone who was on it, and only after it ended.
         allow create: if isEmployee(companyId)
           && request.resource.data.keys().hasOnly([
             'shiftId', 'employeeId', 'startTime', 'endTime', 'note', 'status', 'submittedAt'
@@ -713,16 +730,38 @@ service cloud.firestore {
           && request.resource.data.shiftId is string
           && request.resource.data.shiftId.size() > 0
           && request.resource.data.shiftId.size() < 120
-          && request.resource.data.startTime is string
-          && request.resource.data.startTime.size() < 16
-          && request.resource.data.endTime is string
-          && request.resource.data.endTime.size() < 16
-          && request.resource.data.note is string
-          && request.resource.data.note.size() <= 500
-          && request.resource.data.submittedAt is string
-          && request.resource.data.submittedAt.size() < 40;
+          && hoursId == request.resource.data.employeeId + '~' + request.resource.data.shiftId
+          && sentHours(request.resource.data)
+          && get(openingPath(companyId, request.resource.data.shiftId)).data.endAt <= request.time.toMillis()
+          && (
+            exists(signupPath(companyId, hoursId))
+            || exists(assignmentPath(companyId, request.resource.data.employeeId, request.resource.data.shiftId))
+          );
 
-        allow update: if false;
+        // The employee can fix the entry until it is approved. The manager approves it,
+        // with other times if needed, and what the employee sent stays on record.
+        allow update: if (
+            isEmployee(companyId)
+            && resource.data.employeeId == memberData().employeeId
+            && resource.data.status == 'SUBMITTED'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'startTime', 'endTime', 'note', 'submittedAt'
+            ])
+            && sentHours(request.resource.data)
+          ) || (
+            isManager(companyId)
+            && request.resource.data.status == 'APPROVED'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'status', 'startTime', 'endTime', 'sentStartTime', 'sentEndTime', 'reviewNote', 'reviewedAt'
+            ])
+            && workedTimes(request.resource.data)
+            && request.resource.data.sentStartTime == resource.data.get('sentStartTime', resource.data.startTime)
+            && request.resource.data.sentEndTime == resource.data.get('sentEndTime', resource.data.endTime)
+            && request.resource.data.reviewNote is string
+            && request.resource.data.reviewNote.size() <= 200
+            && request.resource.data.reviewedAt is string
+            && request.resource.data.reviewedAt.size() < 40
+          );
         allow delete: if closing(companyId) || erasing(companyId, resource.data.employeeId);
       }
 

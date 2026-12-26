@@ -2,6 +2,7 @@ import {
   assignEmployeeRemote,
   bookShiftRemote,
   cancelShiftRemote,
+  changeHoursRemote,
   closeOpeningRemote,
   confirmAssignmentRemote,
   confirmShiftRemote,
@@ -10,6 +11,7 @@ import {
   syncShiftOpeningsRemote,
 } from "@/lib/company/cloud";
 import {
+  applySavedHours,
   getActiveCompany,
   getBookingSession,
   getCurrentEmployeeId,
@@ -28,6 +30,7 @@ import {
   peopleOnShift,
   weekStartKey,
 } from "@/lib/rota/week";
+import { prepareHoursApproval, prepareHoursEdit, type HoursChange } from "@/lib/hours/review";
 import { hoursSeed } from "@/lib/mocks/hours";
 import { shiftsSeed } from "@/lib/mocks/shifts";
 import { signupsSeed } from "@/lib/mocks/signups";
@@ -36,6 +39,7 @@ import {
   decideCancellation,
   decideConfirmation,
   openingFromShift,
+  signupDocumentId,
   type BookedSignup,
   type HeldShift,
   type ShiftWriteResult,
@@ -961,7 +965,8 @@ export function submitHours(
     }
 
     const entry: HoursEntry = {
-      id: uniqueId("hours"),
+      // One fixed id per person and shift, so the same hours can never be sent twice.
+      id: signupDocumentId(employeeId, input.shiftId) ?? uniqueId("hours"),
       shiftId: input.shiftId,
       employeeId,
       startTime: input.startTime,
@@ -973,5 +978,52 @@ export function submitHours(
 
     hours = [...hours, entry];
     return commitMutation();
+  });
+}
+
+async function changeHours(
+  entry: HoursEntry,
+  change: HoursChange,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const updated: HoursEntry = { ...entry, ...change };
+  const session = getBookingSession();
+  if (canUseFirestore()) {
+    if (!session) return { ok: false, reason: "Sign in before changing hours." };
+    const saved = await changeHoursRemote(session.companyId, entry, change);
+    if (saved.ok) applySavedHours(updated);
+    return saved;
+  }
+  hours = hours.map((item) => (item.id === entry.id ? updated : item));
+  return commitMutation();
+}
+
+const HOURS_GONE = "These hours are no longer there.";
+
+/** `seen` is the entry on screen. The save is refused if the hours changed since. */
+export function editSentHours(
+  seen: HoursEntry,
+  input: { startTime: string; endTime: string; note?: string | null },
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  return enqueue(async () => {
+    if (!hours.some((item) => item.id === seen.id)) return { ok: false, reason: HOURS_GONE };
+    if (seen.employeeId !== getCurrentEmployeeId()) {
+      return { ok: false, reason: "You can only change your own hours." };
+    }
+    const prepared = prepareHoursEdit(seen, input, new Date().toISOString());
+    return prepared.ok ? changeHours(seen, prepared.change) : prepared;
+  });
+}
+
+/** Approves the entry on screen, with the times the manager settled on. */
+export function approveHours(
+  seen: HoursEntry,
+  input: { startTime: string; endTime: string; reviewNote?: string },
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  return enqueue(async () => {
+    const denied = managerDenied();
+    if (denied) return denied;
+    if (!hours.some((item) => item.id === seen.id)) return { ok: false, reason: HOURS_GONE };
+    const prepared = prepareHoursApproval(seen, input, new Date().toISOString());
+    return prepared.ok ? changeHours(seen, prepared.change) : prepared;
   });
 }

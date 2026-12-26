@@ -439,6 +439,18 @@ export function updateStaffing(staffing: {
   notify();
 }
 
+/** Shows hours that are already saved on the server, without writing the schedule again. */
+export function applySavedHours(entry: HoursEntry) {
+  if (!activeCompany) return;
+  const next = saveCompanyLocal({
+    ...activeCompany,
+    hours: activeCompany.hours.map((item) => (item.id === entry.id ? { ...entry } : item)),
+  });
+  // An older server copy that is still on its way must not bring the old hours back.
+  if (syncState.localRevision === syncState.syncedRevision) expectedSignature = scheduleSignature(next);
+  applyCompany(next, { persist: false });
+}
+
 export function getCurrentEmployeeId(): string {
   return currentEmployeeId;
 }

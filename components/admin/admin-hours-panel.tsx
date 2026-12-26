@@ -1,9 +1,13 @@
 "use client";
 
+import { useRef, useState } from "react";
+import { CorrectHours } from "@/components/admin/correct-hours";
 import { PageHeader } from "@/components/layout/page-header";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { LoadingState } from "@/components/ui/loading-state";
+import { Notice } from "@/components/ui/notice";
 import {
   Table,
   TableBody,
@@ -16,14 +20,21 @@ import { useCompany } from "@/hooks/use-company";
 import { useInitialLoading } from "@/hooks/use-initial-loading";
 import { useSchedule } from "@/hooks/use-schedule";
 import { hoursCsv } from "@/lib/export/hours-csv";
+import { timesBeforeCorrection } from "@/lib/hours/review";
 import { getEmployeeName } from "@/lib/services";
+import { approveHours } from "@/lib/services/schedule";
 import { calendarDayKey, formatHourCount, hoursBetween } from "@/lib/shift-utils";
 import { formatDayLabel, formatTimeRange } from "@/lib/utils";
+import type { HoursEntry, Shift } from "@/types";
 
 export function AdminHoursPanel() {
   const loading = useInitialLoading();
   const company = useCompany();
   const { shifts, hours } = useSchedule();
+  const [correcting, setCorrecting] = useState<{ entry: HoursEntry; shift: Shift } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [pendingId, setPendingId] = useState<string | null>(null);
+  const approveLock = useRef(false);
 
   const entries = hours
     .flatMap((entry) => {
@@ -32,11 +43,54 @@ export function AdminHoursPanel() {
     })
     .sort(
       (a, b) =>
+        Number(a.entry.status === "APPROVED") - Number(b.entry.status === "APPROVED") ||
         new Date(b.entry.submittedAt).getTime() - new Date(a.entry.submittedAt).getTime(),
     );
 
+  const approved = entries.filter(({ entry }) => entry.status === "APPROVED");
+  const waiting = entries.length - approved.length;
+
+  async function approve(entry: HoursEntry) {
+    if (approveLock.current) return;
+    approveLock.current = true;
+    setPendingId(entry.id);
+    setError(null);
+    const result = await approveHours(entry, {
+      startTime: entry.startTime,
+      endTime: entry.endTime,
+    });
+    approveLock.current = false;
+    setPendingId(null);
+    if (!result.ok) setError(result.reason);
+  }
+
+  function actions(entry: HoursEntry, shift: Shift) {
+    return (
+      <div className="flex gap-2">
+        {entry.status === "APPROVED" ? null : (
+          <Button
+            size="sm"
+            loading={pendingId === entry.id}
+            disabled={pendingId !== null}
+            onClick={() => void approve(entry)}
+          >
+            Approve
+          </Button>
+        )}
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={pendingId !== null}
+          onClick={() => setCorrecting({ entry, shift })}
+        >
+          Correct
+        </Button>
+      </div>
+    );
+  }
+
   function downloadCsv() {
-    const rows = [...entries]
+    const rows = [...approved]
       .sort((a, b) => calendarDayKey(a.shift.date).localeCompare(calendarDayKey(b.shift.date)))
       .map(({ entry, shift }) => ({
         name: getEmployeeName(entry.employeeId),
@@ -63,15 +117,20 @@ export function AdminHoursPanel() {
     <div>
       <PageHeader
         title="Hours"
-        description="What people worked, next to what was planned."
+        description="Check what people worked against the plan, then approve it for payroll."
       />
+
+      {error ? <Notice tone="error">{error}</Notice> : null}
 
       {!loading && entries.length > 0 ? (
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <p className="text-sm text-muted">
-            Hours stay here for five weeks. Download them before you run payroll.
+            {waiting > 0
+              ? `${waiting} waiting for your approval. The download only includes approved hours.`
+              : "All approved."}{" "}
+            Hours stay here for five weeks.
           </p>
-          <Button variant="secondary" onClick={downloadCsv}>
+          <Button variant="secondary" disabled={approved.length === 0} onClick={downloadCsv}>
             Download for payroll
           </Button>
         </div>
@@ -98,22 +157,26 @@ export function AdminHoursPanel() {
                   key={entry.id}
                   className="rounded-md border border-border bg-surface px-4 py-3.5"
                 >
-                  <p className="text-sm font-medium text-foreground">
-                    {getEmployeeName(entry.employeeId)}
-                  </p>
+                  <div className="flex items-start justify-between gap-3">
+                    <p className="text-sm font-medium text-foreground">
+                      {getEmployeeName(entry.employeeId)}
+                    </p>
+                    <HoursBadge entry={entry} />
+                  </div>
                   <p className="mt-0.5 text-xs text-muted">
                     {formatDayLabel(shift.date)} · {shift.label ?? "Shift"}
                   </p>
                   <p className="mt-2 text-xs text-muted">
-                    Scheduled {scheduled} · Entered {worked}
+                    Scheduled {scheduled} · Worked {worked}
                   </p>
                   <p className="mt-1 text-xs text-muted">
-                    {formatHourCount(hoursBetween(entry.startTime, entry.endTime))}{" "}
-                    entered
+                    {formatHourCount(hoursBetween(entry.startTime, entry.endTime))}
                   </p>
+                  <Correction entry={entry} />
                   {entry.note ? (
                     <p className="mt-2 text-xs text-muted">{entry.note}</p>
                   ) : null}
+                  <div className="mt-3">{actions(entry, shift)}</div>
                 </li>
               );
             })}
@@ -126,13 +189,16 @@ export function AdminHoursPanel() {
                   <TableHead>Employee</TableHead>
                   <TableHead>Day</TableHead>
                   <TableHead>Scheduled</TableHead>
-                  <TableHead>Entered</TableHead>
+                  <TableHead>Worked</TableHead>
                   <TableHead>Hours</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead>
+                    <span className="sr-only">Actions</span>
+                  </TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {entries.map(({ entry, shift }) => {
-
                   return (
                     <TableRow key={entry.id}>
                       <TableCell className="font-medium text-foreground">
@@ -149,12 +215,17 @@ export function AdminHoursPanel() {
                       </TableCell>
                       <TableCell>
                         {formatTimeRange(entry.startTime, entry.endTime)}
+                        <Correction entry={entry} />
                       </TableCell>
                       <TableCell>
                         {formatHourCount(
                           hoursBetween(entry.startTime, entry.endTime),
                         )}
                       </TableCell>
+                      <TableCell>
+                        <HoursBadge entry={entry} />
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap">{actions(entry, shift)}</TableCell>
                     </TableRow>
                   );
                 })}
@@ -163,6 +234,33 @@ export function AdminHoursPanel() {
           </div>
         </>
       )}
+
+      {correcting ? (
+        <CorrectHours
+          entry={correcting.entry}
+          shift={correcting.shift}
+          onClose={() => setCorrecting(null)}
+        />
+      ) : null}
     </div>
+  );
+}
+
+function HoursBadge({ entry }: { entry: HoursEntry }) {
+  return entry.status === "APPROVED" ? (
+    <Badge variant="success">Approved</Badge>
+  ) : (
+    <Badge variant="pending">Waiting</Badge>
+  );
+}
+
+function Correction({ entry }: { entry: HoursEntry }) {
+  const before = timesBeforeCorrection(entry);
+  if (!before && !entry.reviewNote) return null;
+  return (
+    <p className="mt-1 text-xs text-muted">
+      {before ? `Corrected. They sent ${formatTimeRange(before.startTime, before.endTime)}. ` : null}
+      {entry.reviewNote ? `Your note: ${entry.reviewNote}` : null}
+    </p>
   );
 }

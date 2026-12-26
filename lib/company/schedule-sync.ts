@@ -60,6 +60,7 @@ type SignedSchedule = {
     employeeId: string;
     startTime: string;
     endTime: string;
+    status?: string;
   }>;
 };
 
@@ -83,7 +84,9 @@ export function scheduleSignature(company: SignedSchedule): string {
     .map((signup) => [signup.id, signup.shiftId, signup.employeeId, signup.status].join("|"))
     .sort();
   const hours = company.hours
-    .map((entry) => [entry.id, entry.shiftId, entry.employeeId, entry.startTime, entry.endTime].join("|"))
+    .map((entry) =>
+      [entry.id, entry.shiftId, entry.employeeId, entry.startTime, entry.endTime, entry.status ?? ""].join("|"),
+    )
     .sort();
   return `${shifts.join("\n")}\n--\n${signups.join("\n")}\n--\n${hours.join("\n")}`;
 }

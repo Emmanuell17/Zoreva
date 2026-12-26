@@ -24,6 +24,7 @@ import {
   publishedSchedulePayload,
   rosterPayload,
 } from "@/lib/security/policy";
+import type { HoursChange } from "@/lib/hours/review";
 import { mergeRota } from "@/lib/rota/week";
 import { isPastShift } from "@/lib/shift-utils";
 import { civilInterval } from "@/lib/time/interval";
@@ -216,8 +217,12 @@ function hoursFromDoc(id: string, data: Record<string, unknown>): HoursEntry {
     startTime: asString(data.startTime),
     endTime: asString(data.endTime),
     note: typeof data.note === "string" && data.note ? data.note : null,
-    status: "SUBMITTED",
+    status: data.status === "APPROVED" ? "APPROVED" : "SUBMITTED",
     submittedAt: asString(data.submittedAt, new Date().toISOString()),
+    sentStartTime: asString(data.sentStartTime) || null,
+    sentEndTime: asString(data.sentEndTime) || null,
+    reviewNote: asString(data.reviewNote) || null,
+    reviewedAt: asString(data.reviewedAt) || null,
   };
 }
 
@@ -1726,6 +1731,41 @@ function hoursPayload(entry: HoursEntry): Record<string, unknown> {
     status: "SUBMITTED",
     submittedAt: stamp(entry.submittedAt),
   };
+}
+
+/**
+ * Changes sent hours only if they still look the way the person saw them, so a
+ * manager never approves times that the employee changed a moment earlier.
+ */
+export async function changeHoursRemote(
+  companyId: string,
+  seen: HoursEntry,
+  change: HoursChange,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const db = getFirebaseFirestore();
+  const ref = doc(db, "companies", companyId, "hours", seen.id);
+  try {
+    return await runTransaction(db, async (transaction) => {
+      const snap = await transaction.get(ref);
+      if (!snap.exists()) return { ok: false as const, reason: "These hours are no longer there." };
+      const latest = hoursFromDoc(snap.id, asRecord(snap.data()));
+      if (
+        latest.status !== seen.status ||
+        latest.startTime !== seen.startTime ||
+        latest.endTime !== seen.endTime ||
+        (latest.note ?? "") !== (seen.note ?? "")
+      ) {
+        return {
+          ok: false as const,
+          reason: "These hours were just changed. Check the new times and try again.",
+        };
+      }
+      transaction.update(ref, { ...change });
+      return { ok: true as const };
+    });
+  } catch {
+    return { ok: false, reason: "Could not save the hours. Check your connection and try again." };
+  }
 }
 
 export async function syncEmployeeActivityRemote(

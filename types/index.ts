@@ -4,7 +4,7 @@ export type Role = "EMPLOYEE" | "ADMIN";
 
 export type SignupStatus = "SELECTED" | "CONFIRMED";
 
-export type HoursStatus = "SUBMITTED";
+export type HoursStatus = "SUBMITTED" | "APPROVED";
 
 export type User = {
   id: string;
@@ -99,6 +99,11 @@ export type HoursEntry = {
   note?: string | null;
   status: HoursStatus;
   submittedAt: string | Date;
+  /** What the employee sent. Kept from the first approval on, so a correction stays visible. */
+  sentStartTime?: string | null;
+  sentEndTime?: string | null;
+  reviewNote?: string | null;
+  reviewedAt?: string | null;
 };
 
 export type AvailabilityWindow = {

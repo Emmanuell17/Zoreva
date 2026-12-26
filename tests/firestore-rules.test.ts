@@ -286,9 +286,6 @@ test("employees can write only their own signups and hours", async () => {
   );
   assert.equal(ownHours.size, 1);
   await assertFails(
-    updateDoc(doc(db, "companies/co1/hours/own"), { note: "changed" }),
-  );
-  await assertFails(
     setDoc(doc(db, "companies/co1/hours/forged"), {
       shiftId: "shift1",
       employeeId: "co1_other",
@@ -1194,4 +1191,70 @@ test("a manager can end access and erase someone, only in their own company and 
   await assertFails(updateDoc(doc(manager, "companies/co1/roster/co1_emp1"), { leftAt: "" }));
   await assertFails(deleteDoc(doc(other, "companies/co1/hours/h1")));
   for (const path of records) await assertSucceeds(erase(path));
+});
+
+test("hours can be sent once per finished shift, and only by someone who was on it", async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    const co = (path: string) => doc(db, `companies/co1/${path}`);
+    for (const id of ["done", "planned", "notmine"]) {
+      await setDoc(co(`openings/${id}`), openingData(2, 1, EARLIER));
+    }
+    await setDoc(co("openings/later"), openingData(2, 1, LATER));
+    await setDoc(co("signups/co1_emp1~done"), selectedSignup("co1_emp1", "done"));
+    await setDoc(co("signups/co1_emp1~later"), selectedSignup("co1_emp1", "later"));
+    await setDoc(co("assignments/co1_emp1~planned"), { employeeId: "co1_emp1", shiftId: "planned" });
+  });
+  const db = testEnv.authenticatedContext("emp1").firestore();
+  const send = (shiftId: string, patch: Record<string, unknown> = {}, id = `co1_emp1~${shiftId}`) =>
+    setDoc(doc(db, `companies/co1/hours/${id}`), {
+      shiftId,
+      employeeId: "co1_emp1",
+      startTime: "09:00",
+      endTime: "17:00",
+      note: "",
+      status: "SUBMITTED",
+      submittedAt: "2026-10-27T18:00:00.000Z",
+      ...patch,
+    });
+
+  await assertFails(send("later"));
+  await assertFails(send("notmine"));
+  await assertFails(send("done", {}, "second-copy"));
+  await assertFails(send("done", { status: "APPROVED" }));
+  await assertFails(send("done", { endTime: "99:00" }));
+  await assertFails(send("done", { endTime: "09:00" }));
+  await assertSucceeds(send("done"));
+  await assertSucceeds(send("planned"));
+});
+
+test("employees fix hours until the manager approves, and corrections keep what was sent", async () => {
+  const own = "companies/co1/hours/own";
+  const employee = testEnv.authenticatedContext("emp1").firestore();
+  const manager = testEnv.authenticatedContext("owner1").firestore();
+  const otherManager = testEnv.authenticatedContext("owner2").firestore();
+  const approval = {
+    status: "APPROVED",
+    startTime: "09:30",
+    endTime: "17:00",
+    sentStartTime: "09:00",
+    sentEndTime: "18:00",
+    reviewNote: "You arrived at 09:30",
+    reviewedAt: "2026-10-28T08:00:00.000Z",
+  };
+
+  await assertSucceeds(updateDoc(doc(employee, own), { endTime: "18:00" }));
+  await assertFails(updateDoc(doc(employee, own), { shiftId: "shift2" }));
+  await assertFails(updateDoc(doc(employee, own), approval));
+  await assertFails(updateDoc(doc(employee, "companies/co1/hours/other"), { endTime: "18:00" }));
+
+  await assertFails(updateDoc(doc(otherManager, own), approval));
+  await assertFails(updateDoc(doc(manager, own), { endTime: "16:00" }));
+  await assertFails(updateDoc(doc(manager, own), { ...approval, sentEndTime: "17:00" }));
+  await assertFails(updateDoc(doc(manager, own), { ...approval, employeeId: "co1_other" }));
+  await assertSucceeds(updateDoc(doc(manager, own), approval));
+
+  await assertFails(updateDoc(doc(employee, own), { endTime: "19:00" }));
+  await assertFails(updateDoc(doc(manager, own), { ...approval, sentStartTime: "09:30" }));
+  await assertSucceeds(updateDoc(doc(manager, own), { ...approval, endTime: "17:30" }));
 });

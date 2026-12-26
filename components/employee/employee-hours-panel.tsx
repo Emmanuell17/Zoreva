@@ -14,6 +14,7 @@ import { useCurrentEmployeeId } from "@/hooks/use-current-employee";
 import { useInitialLoading } from "@/hooks/use-initial-loading";
 import { useSchedule } from "@/hooks/use-schedule";
 import { shiftsForEmployee } from "@/lib/rota/week";
+import { timesBeforeCorrection } from "@/lib/hours/review";
 import { submitHours } from "@/lib/services/schedule";
 import {
   formatHourCount,
@@ -22,14 +23,14 @@ import {
   isPastShift,
 } from "@/lib/shift-utils";
 import { formatTimeRange } from "@/lib/utils";
-import type { Shift } from "@/types";
+import type { HoursEntry, Shift } from "@/types";
 
 export function EmployeeHoursPanel() {
   const loading = useInitialLoading();
   const employeeId = useCurrentEmployeeId();
   const timeZone = useBusinessTimeZone();
   const { shifts, signups, hours } = useSchedule();
-  const [target, setTarget] = useState<Shift | null>(null);
+  const [target, setTarget] = useState<{ shift: Shift; entry: HoursEntry | null } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const savingId = useRef<string | null>(null);
   const [savingShiftId, setSavingShiftId] = useState<string | null>(null);
@@ -62,7 +63,7 @@ export function EmployeeHoursPanel() {
     <div>
       <PageHeader
         title="Hours"
-        description="Enter the hours you worked after a shift ends."
+        description="Enter the hours you worked after a shift ends. You can change them until your manager approves them."
       />
       <ScheduleSaveBanner />
       {error ? (
@@ -101,7 +102,7 @@ export function EmployeeHoursPanel() {
                     <Button
                       variant="ghost"
                       disabled={savingShiftId !== null}
-                      onClick={() => setTarget(shift)}
+                      onClick={() => setTarget({ shift, entry: null })}
                     >
                       Change
                     </Button>
@@ -129,11 +130,22 @@ export function EmployeeHoursPanel() {
                 startTime={shift.startTime}
                 endTime={shift.endTime}
                 label={shift.label}
-                badges={<Badge variant="success">Sent</Badge>}
+                badges={
+                  entry?.status === "APPROVED" ? (
+                    <Badge variant="success">Approved</Badge>
+                  ) : (
+                    <Badge variant="pending">Waiting</Badge>
+                  )
+                }
                 meta={
-                  entry
-                    ? `Worked ${formatTimeRange(entry.startTime, entry.endTime)} · ${formatHourCount(hoursBetween(entry.startTime, entry.endTime))}`
-                    : undefined
+                  entry ? <SentHours entry={entry} /> : undefined
+                }
+                actions={
+                  entry?.status === "SUBMITTED" ? (
+                    <Button variant="ghost" onClick={() => setTarget({ shift, entry })}>
+                      Change
+                    </Button>
+                  ) : undefined
                 }
               />
             ))}
@@ -141,7 +153,27 @@ export function EmployeeHoursPanel() {
         </section>
       </div>
 
-      <EmployeeHoursForm shift={target} onClose={() => setTarget(null)} />
+      <EmployeeHoursForm
+        shift={target?.shift ?? null}
+        entry={target?.entry}
+        onClose={() => setTarget(null)}
+      />
     </div>
+  );
+}
+
+function SentHours({ entry }: { entry: HoursEntry }) {
+  const before = timesBeforeCorrection(entry);
+  return (
+    <>
+      Worked {formatTimeRange(entry.startTime, entry.endTime)} ·{" "}
+      {formatHourCount(hoursBetween(entry.startTime, entry.endTime))}
+      {before ? (
+        <span className="mt-1 block">
+          Your manager corrected this. You sent {formatTimeRange(before.startTime, before.endTime)}.
+        </span>
+      ) : null}
+      {entry.reviewNote ? <span className="mt-1 block">Manager: {entry.reviewNote}</span> : null}
+    </>
   );
 }
