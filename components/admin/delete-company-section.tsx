@@ -1,23 +1,32 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useAuth } from "@/components/auth/auth-provider";
+import {
+  clearDeletionReturn,
+  markDeletionReturn,
+  returnedToDelete,
+} from "@/components/auth/delete-account";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Modal } from "@/components/ui/modal";
 import { useCompany } from "@/hooks/use-company";
 import { deleteActiveCompany } from "@/lib/company/store";
+import { confirmGoogleIdentity, deleteGoogleAccount, getAuthErrorMessage } from "@/lib/firebase/auth";
 
 export function DeleteCompanySection() {
   const router = useRouter();
   const company = useCompany();
   const { user, configured, signOut } = useAuth();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(returnedToDelete);
+  const [withAccount, setWithAccount] = useState(returnedToDelete);
   const [typed, setTyped] = useState("");
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(clearDeletionReturn, []);
 
   if (!company) return null;
   const companyName = company.companyName;
@@ -27,6 +36,7 @@ export function DeleteCompanySection() {
     if (deleting) return;
     setOpen(false);
     setTyped("");
+    setWithAccount(false);
     setError(null);
   }
 
@@ -34,11 +44,34 @@ export function DeleteCompanySection() {
     if (!matches) return;
     setDeleting(true);
     setError(null);
+    const account = withAccount && configured ? user : null;
+    if (account) {
+      try {
+        markDeletionReturn();
+        if ((await confirmGoogleIdentity(account)) === "leaving") return;
+        clearDeletionReturn();
+      } catch (failure) {
+        clearDeletionReturn();
+        setError(getAuthErrorMessage(failure));
+        setDeleting(false);
+        return;
+      }
+    }
     const result = await deleteActiveCompany({ confirmName: typed, authEmail: user?.email });
     if (!result.ok) {
       setError(result.reason);
       setDeleting(false);
       return;
+    }
+    if (account) {
+      try {
+        await deleteGoogleAccount(account);
+        router.push("/login");
+        return;
+      } catch {
+        // The company is gone. The setup page, where they land next, can delete the account.
+        return;
+      }
     }
     if (configured) await signOut();
     router.push("/login");
@@ -83,6 +116,20 @@ export function DeleteCompanySection() {
             disabled={deleting}
             onChange={(event) => setTyped(event.target.value)}
           />
+          {configured ? (
+            <label className="flex min-h-11 items-center gap-3 text-sm">
+              <input
+                type="checkbox"
+                className="size-4 accent-night"
+                checked={withAccount}
+                disabled={deleting}
+                onChange={(event) => setWithAccount(event.target.checked)}
+              />
+              <span>
+                Delete my Zoreva account too. Google may ask you to sign in again first.
+              </span>
+            </label>
+          ) : null}
           {error ? (
             <p role="alert" className="text-sm text-danger">
               {error}

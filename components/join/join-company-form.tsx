@@ -1,13 +1,15 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { User } from "firebase/auth";
 import { useAuth } from "@/components/auth/auth-provider";
+import { DeleteAccount } from "@/components/auth/delete-account";
 import { GoogleSignInButton } from "@/components/auth/google-sign-in-button";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Notice } from "@/components/ui/notice";
 import {
   clearPendingJoinCode,
   formatJoinCode,
@@ -18,6 +20,7 @@ import {
   peekPendingJoinCode,
   storePendingJoinCode,
 } from "@/lib/company";
+import { getFormerCompanyName, subscribeCompany } from "@/lib/company/store";
 import {
   getAuthErrorMessage,
   recentGoogleRedirectAttempt,
@@ -64,6 +67,7 @@ export function JoinCompanyForm({ initialCode = "" }: JoinCompanyFormProps) {
   const startGoogleJoinRef = useRef<() => Promise<void>>(async () => {});
 
   const signedIn = Boolean(configured && user);
+  const formerCompany = useSyncExternalStore(subscribeCompany, getFormerCompanyName, () => null);
   const isManager = role === "ADMIN";
 
   async function completeJoin(nextCode = code, account: User | null = user) {
@@ -202,6 +206,11 @@ export function JoinCompanyForm({ initialCode = "" }: JoinCompanyFormProps) {
 
   return (
     <div>
+      {formerCompany && signedIn ? (
+        <Notice tone="warning">
+          You are no longer on the team at {formerCompany}. Ask your manager if this is a mistake.
+        </Notice>
+      ) : null}
       <div className="text-center">
         <h1 className="text-2xl font-extrabold tracking-tight text-foreground">
           Join your team
@@ -271,6 +280,8 @@ export function JoinCompanyForm({ initialCode = "" }: JoinCompanyFormProps) {
           Create an account
         </Link>
       </p>
+
+      {signedIn && !isManager ? <DeleteAccount /> : null}
     </div>
   );
 }

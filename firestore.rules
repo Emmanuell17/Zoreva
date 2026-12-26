@@ -56,6 +56,31 @@ service cloud.firestore {
         && getAfter(companyPath(companyId)).data.get('closingAt', 0) > 0;
     }
 
+    function rosterPath(companyId, employeeId) {
+      return /databases/$(database)/documents/companies/$(companyId)/roster/$(employeeId);
+    }
+
+    // The person gives up their membership in this same write.
+    function leaving(companyId, employeeId) {
+      return signedIn()
+        && get(memberPath()).data.role == 'EMPLOYEE'
+        && get(memberPath()).data.companyId == companyId
+        && get(memberPath()).data.employeeId == employeeId
+        && !existsAfter(memberPath());
+    }
+
+    // Nobody can drop their access and still look like they are on the team.
+    function markedAsLeft(member) {
+      return !existsAfter(rosterPath(member.companyId, member.employeeId))
+        || getAfter(rosterPath(member.companyId, member.employeeId)).data.get('leftAt', '') != '';
+    }
+
+    // Once someone is marked as gone, the manager can erase what is left of their records.
+    function erasing(companyId, employeeId) {
+      return isManager(companyId)
+        && get(rosterPath(companyId, employeeId)).data.get('leftAt', '') != '';
+    }
+
     function companyGone(data) {
       return data.companyId is string
         && data.companyId.size() > 0
@@ -406,20 +431,40 @@ service cloud.firestore {
               && request.resource.data.id == resource.data.id
               && request.resource.data.companyId == resource.data.companyId
               && request.resource.data.keys().hasOnly([
-                'id', 'name', 'role', 'companyId', 'createdAt'
+                'id', 'name', 'role', 'companyId', 'createdAt', 'leftAt'
               ])
+              && (
+                !resource.data.keys().hasAny(['leftAt'])
+                || request.resource.data.get('leftAt', '') == resource.data.leftAt
+              )
             )
             || (
               isEmployee(companyId)
               && employeeId == memberData().employeeId
-              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name'])
+              && (
+                request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name'])
+                || (
+                  // Someone who left and joined again with the same account.
+                  resource.data.keys().hasAny(['leftAt'])
+                  && !request.resource.data.keys().hasAny(['leftAt'])
+                  && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'createdAt', 'leftAt'])
+                  && request.resource.data.createdAt is string
+                  && request.resource.data.createdAt.size() < 40
+                )
+              )
+            )
+            || (
+              leaving(companyId, employeeId)
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['leftAt'])
             )
           )
           && request.resource.data.name is string
           && request.resource.data.name.size() > 0
-          && request.resource.data.name.size() < 120;
+          && request.resource.data.name.size() < 120
+          && request.resource.data.get('leftAt', '') is string
+          && request.resource.data.get('leftAt', '').size() < 40;
 
-        allow delete: if closing(companyId);
+        allow delete: if closing(companyId) || erasing(companyId, employeeId);
       }
 
       match /directory/{employeeId} {
@@ -450,7 +495,9 @@ service cloud.firestore {
           && request.resource.data.email.size() > 3
           && request.resource.data.email.size() < 200;
 
-        allow delete: if closing(companyId);
+        allow delete: if closing(companyId)
+          || erasing(companyId, employeeId)
+          || leaving(companyId, employeeId);
       }
 
       match /openings/{shiftId} {
@@ -497,7 +544,9 @@ service cloud.firestore {
               : removesBooking(companyId, employeeId)
           );
 
-        allow delete: if closing(companyId);
+        allow delete: if closing(companyId)
+          || erasing(companyId, employeeId)
+          || leaving(companyId, employeeId);
       }
 
       function ownClaim(companyId, employeeId) {
@@ -581,6 +630,8 @@ service cloud.firestore {
           && request.resource.data.confirmedAt.size() < 40;
 
         allow delete: if closing(companyId)
+          || erasing(companyId, resource.data.employeeId)
+          || leaving(companyId, resource.data.employeeId)
           || (
             isManager(companyId)
             && resource.data.employeeId is string
@@ -629,7 +680,7 @@ service cloud.firestore {
           ])
           && request.resource.data.confirmedAt is string;
 
-        allow delete: if closing(companyId) || (
+        allow delete: if closing(companyId) || erasing(companyId, resource.data.employeeId) || (
             isManager(companyId)
             || (isEmployee(companyId) && resource.data.employeeId == memberData().employeeId)
           )
@@ -672,7 +723,7 @@ service cloud.firestore {
           && request.resource.data.submittedAt.size() < 40;
 
         allow update: if false;
-        allow delete: if closing(companyId);
+        allow delete: if closing(companyId) || erasing(companyId, resource.data.employeeId);
       }
 
       match /availability/{windowId} {
@@ -727,6 +778,7 @@ service cloud.firestore {
           );
 
         allow delete: if closing(companyId)
+          || erasing(companyId, resource.data.employeeId)
           || (isEmployee(companyId) && resource.data.employeeId == memberData().employeeId);
       }
 
@@ -769,6 +821,8 @@ service cloud.firestore {
           && request.resource.data.reviewedAt is string;
 
         allow delete: if closing(companyId)
+          || erasing(companyId, resource.data.employeeId)
+          || leaving(companyId, resource.data.employeeId)
           || (
             isEmployee(companyId)
             && resource.data.employeeId == memberData().employeeId
@@ -781,9 +835,18 @@ service cloud.firestore {
       allow get: if signedIn() && request.auth.uid == userId;
       allow list: if false;
       allow update: if false;
-      allow delete: if signedIn()
-        && request.auth.uid == userId
-        && companyGone(resource.data);
+      // An employee can leave, and the manager can end an employee's access.
+      allow delete: if signedIn() && (
+        resource == null
+        || (
+          request.auth.uid == userId
+          && (
+            companyGone(resource.data)
+            || (resource.data.role == 'EMPLOYEE' && markedAsLeft(resource.data))
+          )
+        )
+        || (resource.data.role == 'EMPLOYEE' && isManager(resource.data.companyId))
+      );
 
       allow create: if signedIn()
         && request.auth.uid == userId
@@ -814,9 +877,15 @@ service cloud.firestore {
     match /joinReceipts/{userId} {
       allow get, list: if false;
       allow update: if false;
-      allow delete: if signedIn()
-        && request.auth.uid == userId
-        && companyGone(resource.data);
+      // A receipt is only needed while the membership it created exists.
+      allow delete: if signedIn() && (
+        resource == null
+        || (
+          request.auth.uid == userId
+          && (!existsAfter(memberPath()) || companyGone(resource.data))
+        )
+        || isManager(resource.data.companyId)
+      );
       allow create: if signedIn()
         && request.auth.uid == userId
         && request.resource.data.keys().hasOnly(['companyId', 'code', 'createdAt'])
@@ -858,9 +927,10 @@ service cloud.firestore {
         && getAfter(companyPath(request.resource.data.companyId)).data.ownerId == request.auth.uid;
 
       allow update: if false;
-      allow delete: if signedIn()
-        && resource.data.companyId is string
-        && isManager(resource.data.companyId);
+      allow delete: if signedIn() && (
+        resource == null
+        || (resource.data.companyId is string && isManager(resource.data.companyId))
+      );
     }
 
     match /owners/{ownerId} {

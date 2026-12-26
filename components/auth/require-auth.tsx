@@ -4,6 +4,7 @@ import { useEffect } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { useAuth } from "@/components/auth/auth-provider";
 import { LoadingState } from "@/components/ui/loading-state";
+import { useCompany } from "@/hooks/use-company";
 import { useInitialLoading } from "@/hooks/use-initial-loading";
 import { ownerIdFromAuth, resolveAppPath } from "@/lib/company";
 import { homePathForRole } from "@/lib/firebase/auth";
@@ -16,6 +17,8 @@ type RequireAuthProps = {
 
 export function RequireAuth({ children, allowedRole }: RequireAuthProps) {
   const hydrating = useInitialLoading();
+  // Being removed from a team closes the company, and this must notice while the page is open.
+  useCompany();
   const router = useRouter();
   const pathname = usePathname();
   const { user, role, loading, configured, ready } = useAuth();

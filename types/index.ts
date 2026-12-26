@@ -14,6 +14,8 @@ export type User = {
   companyId?: string | null;
   authUid?: string | null;
   createdAt: string | Date;
+  /** Set when the person left. Their name stays so sent hours can still be paid. */
+  leftAt?: string | null;
 };
 
 export type ShiftTemplate = {

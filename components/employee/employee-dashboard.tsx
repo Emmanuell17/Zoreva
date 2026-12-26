@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useRef, useState } from "react";
+import { DeleteAccount } from "@/components/auth/delete-account";
 import { EmployeeNameCard } from "@/components/employee/employee-name-card";
 import { ShiftActionNotice } from "@/components/employee/shift-action-notice";
 import { PageHeader } from "@/components/layout/page-header";
@@ -157,6 +158,7 @@ export function EmployeeDashboard() {
         </nav>
 
         {loading ? null : <EmployeeNameCard />}
+        {loading || !company ? null : <DeleteAccount companyName={company.companyName} />}
       </div>
     </div>
   );

@@ -10,18 +10,22 @@ import {
   deleteCompanyRemote,
   ensureOwnerMembershipRemote,
   isPermissionDenied,
+  finishRemovalRemote,
   joinCompanyRemote,
+  leaveCompanyRemote,
   loadCompanyIdForEmailRemote,
   loadCompanyIdForOwnerRemote,
   loadEmployeeCompanyRemote,
   loadManagerCompanyRemote,
   loadMembershipRemote,
   migrateManagerWorkspaceRemote,
+  removeEmployeeRemote,
   syncEmployeeActivityRemote,
   updatePublishedScheduleRemote,
   updateRosterNameRemote,
   watchEmployeeWorkspace,
   watchManagerWorkspace,
+  watchMembership,
 } from "@/lib/company/cloud";
 import { attachAuthEmployee } from "@/lib/company/membership";
 import {
@@ -36,11 +40,12 @@ import {
   saveCompanyLocal,
   saveMembership,
   saveOwnerEmail,
+  uniqueJoinCode,
   withSecureJoinCode,
 } from "@/lib/company/persistence";
 import { normalizeJoinCode } from "@/lib/company/join-code";
 import { canUseFirestore } from "@/lib/firebase/firestore";
-import { redactCompanyForMember } from "@/lib/security/policy";
+import { JOIN_CODE_TTL_MS, redactCompanyForMember } from "@/lib/security/policy";
 import {
   keepLocalSchedule,
   noteLocalEdit,
@@ -79,6 +84,8 @@ let currentEmployeeId = CURRENT_EMPLOYEE_ID;
 let applyingSchedule = false;
 let scheduleBridge: ScheduleBridge | null = null;
 let remoteUnsub: Unsubscribe | null = null;
+let membershipUnsub: Unsubscribe | null = null;
+let formerCompanyName: string | null = null;
 
 type SessionAccess = {
   uid: string;
@@ -306,6 +313,8 @@ function stopWatch() {
   dropHeldRemote();
   remoteUnsub?.();
   remoteUnsub = null;
+  membershipUnsub?.();
+  membershipUnsub = null;
   if (typeof document !== "undefined") {
     document.removeEventListener("visibilitychange", onWorkspaceVisible);
   }
@@ -365,6 +374,23 @@ function acceptRemoteCompany(company: Company) {
   applyCompany(merged, { persist: false, employeeId: session.employeeId });
 }
 
+/** The manager removed this person, here or while the app was closed. */
+function endMembership(uid: string) {
+  const companyId = getMembership(uid)?.companyId;
+  const name = companyId ? getCompanyById(companyId)?.companyName : null;
+  if (companyId) forgetCompanyLocal(companyId);
+  stopWatch();
+  setSession(null);
+  formerCompanyName = name ?? null;
+  applyCompany(null);
+  clearWorkspaceError();
+}
+
+/** The company this person was just removed from, so the join page can say why they are there. */
+export function getFormerCompanyName(): string | null {
+  return formerCompanyName;
+}
+
 function startWatch(companyId: string) {
   stopWatch();
   if (session?.companyId === companyId) {
@@ -377,6 +403,12 @@ function startWatch(companyId: string) {
             acceptRemoteCompany,
             reportWorkspaceError,
           );
+    if (session.role === "EMPLOYEE") {
+      const { uid } = session;
+      membershipUnsub = watchMembership(uid, () => {
+        if (session?.uid === uid && session.companyId === companyId) endMembership(uid);
+      });
+    }
   }
   if (typeof document !== "undefined") {
     document.addEventListener("visibilitychange", onWorkspaceVisible);
@@ -560,6 +592,70 @@ export async function deleteActiveCompany(input: {
   return { ok: true };
 }
 
+/** Ends the person's access and erases their records. The roster entry goes last. */
+export async function removeActiveEmployee(
+  employeeId: string,
+  saveRota: () => Promise<{ ok: true } | { ok: false; reason: string }>,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const company = activeCompany;
+  const person = company?.employees.find((employee) => employee.id === employeeId);
+  if (!company || !person) return { ok: false, reason: "This person is no longer on your team." };
+  const remote = canUseFirestore();
+  if (remote && (session?.role !== "ADMIN" || session.companyId !== company.id)) {
+    return { ok: false, reason: "Only the manager can remove people." };
+  }
+  const nextCode = uniqueJoinCode();
+  const nextExpiresAt = Date.now() + JOIN_CODE_TTL_MS;
+  const failed = {
+    ok: false as const,
+    reason: `Could not finish removing ${person.name}. Check your connection and try again.`,
+  };
+  try {
+    await removeEmployeeRemote({
+      companyId: company.id,
+      employeeId,
+      alreadyLeft: Boolean(person.leftAt),
+      joinCode: { current: company.joinCode, next: nextCode, nextExpiresAt },
+    });
+    const saved = await saveRota();
+    if (!saved.ok) return failed;
+    if (remote) await finishRemovalRemote(company.id, employeeId);
+  } catch {
+    return failed;
+  }
+  if (activeCompany?.id === company.id) {
+    activeCompany = saveCompanyLocal({
+      ...activeCompany,
+      ...(person.leftAt
+        ? {}
+        : { joinCode: nextCode, joinCodeExpiresAt: new Date(nextExpiresAt).toISOString() }),
+      employees: activeCompany.employees.filter((employee) => employee.id !== employeeId),
+      availability: (activeCompany.availability ?? []).filter((item) => item.employeeId !== employeeId),
+      timeOff: (activeCompany.timeOff ?? []).filter((item) => item.employeeId !== employeeId),
+    });
+    notify();
+  }
+  return { ok: true };
+}
+
+/**
+ * Removes what the signed-in person stored with their company. Safe to repeat.
+ * Local data is kept until forgetOwnCompany, so the page stays open if a later step fails.
+ */
+export async function leaveOwnCompany(
+  uid: string,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  stopWatch();
+  const left = await leaveCompanyRemote(uid);
+  if (!left.ok && session) startWatch(session.companyId);
+  return left;
+}
+
+export function forgetOwnCompany(uid: string) {
+  const companyId = getMembership(uid)?.companyId;
+  if (companyId) forgetCompanyLocal(companyId);
+}
+
 export function activateDemoWorkspace() {
   stopWatch();
   setSession(null);
@@ -702,6 +798,7 @@ function activateManager(company: Company, uid: string) {
 }
 
 function activateEmployee(company: Company, uid: string, employeeId: string) {
+  formerCompanyName = null;
   const view =
     redactCompanyForMember(
       { ...company, id: company.id },
@@ -855,6 +952,10 @@ export async function hydrateWorkspace(options: {
     }
 
     if (options.role === "EMPLOYEE") {
+      if (getMembership(options.uid)?.role === "EMPLOYEE") {
+        endMembership(options.uid);
+        return { role: null };
+      }
       stopWatch();
       setSession(null);
       applyCompany(null);

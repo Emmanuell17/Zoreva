@@ -6,10 +6,12 @@ import { useState } from "react";
 import { useAuth } from "@/components/auth/auth-provider";
 import { GoogleSignInButton } from "@/components/auth/google-sign-in-button";
 import { RolePicker } from "@/components/auth/role-picker";
+import { Notice } from "@/components/ui/notice";
 import { JOIN_PATH, SETUP_PATH } from "@/lib/company/defaults";
 import {
   getAuthErrorMessage,
   getStoredRole,
+  wasAccountDeleted,
 } from "@/lib/firebase/auth";
 import type { Role } from "@/types";
 
@@ -19,6 +21,7 @@ export function LoginForm() {
     useAuth();
   const [role, setRole] = useState<Role>(() => getStoredRole() ?? "ADMIN");
   const [googleLoading, setGoogleLoading] = useState(false);
+  const [deleted] = useState(wasAccountDeleted);
   const [authError, setAuthError] = useState<string | null>(null);
 
   async function handleGoogleSignIn() {
@@ -47,6 +50,7 @@ export function LoginForm() {
 
   return (
     <div>
+      {deleted ? <Notice tone="success">Your account has been deleted.</Notice> : null}
       <div className="text-center">
         <h1 className="text-2xl font-extrabold tracking-tight text-foreground">
           Log in

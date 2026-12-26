@@ -302,6 +302,7 @@ export function rosterPayload(employee: User, companyId: string): Record<string,
       typeof employee.createdAt === "string"
         ? employee.createdAt
         : new Date(employee.createdAt).toISOString(),
+    ...(employee.leftAt ? { leftAt: employee.leftAt } : {}),
   };
 }
 

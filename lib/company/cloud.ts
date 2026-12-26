@@ -15,6 +15,7 @@ import {
 } from "firebase/firestore";
 import { canUseFirestore, getFirebaseFirestore } from "@/lib/firebase/firestore";
 import { normalizeEmail } from "@/lib/company/email";
+import { accountIdForEmployee, withoutDeparted } from "@/lib/company/membership";
 import { normalizeJoinCode } from "@/lib/company/join-code";
 import {
   joinCodeIsCurrent,
@@ -178,6 +179,8 @@ export async function loadCompanyIdForJoinCodeRemote(code: string): Promise<stri
     }
     return typeof data.companyId === "string" ? data.companyId : null;
   } catch (error) {
+    // The rules answer the same way for a code that is wrong, replaced or expired.
+    if (isPermissionDenied(error)) return null;
     failRead(error, "Could not check that code. Check your connection and try again.");
   }
 }
@@ -190,6 +193,7 @@ function userFromRoster(data: Record<string, unknown>, email = ""): User {
     role: "EMPLOYEE",
     companyId: asString(data.companyId),
     createdAt: asString(data.createdAt, new Date().toISOString()),
+    ...(asString(data.leftAt) ? { leftAt: asString(data.leftAt) } : {}),
   };
 }
 
@@ -448,7 +452,11 @@ function companyFromParts(input: {
     shiftTemplates: asTemplates(schedule.shiftTemplates ?? profile.shiftTemplates),
     employees,
     shifts: applyAssignmentDocs(
-      mergeRota(asShifts(schedule.shifts ?? profile.shifts), input.draftShifts ?? []),
+      // Saved assignments are added after this, so finished shifts keep who worked them.
+      withoutDeparted(
+        mergeRota(asShifts(schedule.shifts ?? profile.shifts), input.draftShifts ?? []),
+        employees,
+      ),
       input.assignments ?? [],
     ),
     signups: input.signups,
@@ -801,6 +809,15 @@ export async function deleteCompanyRemote(input: {
   const companyRef = doc(db, "companies", input.companyId);
   await updateDoc(companyRef, { closingAt: Date.now() });
 
+  // End everyone's access here. People who never open Zoreva again would keep a stale link.
+  const team = await getDocs(collection(db, "companies", input.companyId, "roster"));
+  await deleteRefs(
+    team.docs.flatMap((item) => {
+      const uid = accountIdForEmployee(item.id, input.companyId);
+      return uid ? [doc(db, "joinReceipts", uid), doc(db, "memberships", uid)] : [];
+    }),
+  );
+
   for (const name of COMPANY_COLLECTIONS) {
     const snap = await getDocs(collection(db, "companies", input.companyId, name));
     await deleteRefs(snap.docs.map((item) => item.ref));
@@ -914,7 +931,7 @@ export async function joinCompanyRemote(input: {
   const companyId = await readForJoin(() => loadCompanyIdForJoinCodeRemote(code));
   if (!companyId) {
     throw new JoinFailed(
-      "That code was not found. Check it with your manager, or ask them to open Zoreva if they just created it.",
+      "That code was not found. Ask your manager for the current code or invite link.",
     );
   }
 
@@ -944,7 +961,7 @@ export async function joinCompanyRemote(input: {
   } catch (error) {
     if (isPermissionDenied(error)) {
       throw new JoinFailed(
-        "That code was not found. Check it with your manager, or ask them to open Zoreva if they just created it.",
+        "That code was not found. Ask your manager for the current code or invite link.",
       );
     }
     throw new JoinFailed("Could not join right now. Check your connection and try again.");
@@ -960,6 +977,159 @@ export async function joinCompanyRemote(input: {
   }
 
   return { companyId, employeeId };
+}
+
+async function refsForEmployee(companyId: string, name: string, employeeId: string) {
+  const snap = await getDocs(
+    query(
+      collection(getFirebaseFirestore(), "companies", companyId, name),
+      where("employeeId", "==", employeeId),
+    ),
+  );
+  return snap.docs;
+}
+
+/** Shifts that have not finished. Their spots must open up again when someone leaves. */
+async function stillRunning(companyId: string, shiftIds: string[]): Promise<Set<string>> {
+  const db = getFirebaseFirestore();
+  const running = new Set<string>();
+  await Promise.all(
+    [...new Set(shiftIds)].map(async (shiftId) => {
+      const snap = await getDoc(doc(db, "companies", companyId, "openings", shiftId));
+      const opening = readOpening(shiftId, snap.exists() ? asRecord(snap.data()) : null);
+      if (opening && opening.endAt > Date.now()) running.add(shiftId);
+    }),
+  );
+  return running;
+}
+
+/**
+ * The manager removes someone. Access ends first and the team code changes in the
+ * same write, so the person cannot book or rejoin while their records are erased.
+ * The roster entry stays until finishRemovalRemote, so a failed removal can be repeated.
+ */
+export async function removeEmployeeRemote(input: {
+  companyId: string;
+  employeeId: string;
+  alreadyLeft: boolean;
+  joinCode: { current: string; next: string; nextExpiresAt: number };
+}): Promise<void> {
+  if (!canUseFirestore()) return;
+  const db = getFirebaseFirestore();
+  const { companyId, employeeId } = input;
+  const uid = accountIdForEmployee(employeeId, companyId);
+
+  if (!input.alreadyLeft) {
+    const batch = writeBatch(db);
+    if (uid) {
+      batch.delete(doc(db, "memberships", uid));
+      batch.delete(doc(db, "joinReceipts", uid));
+    }
+    batch.update(doc(db, "companies", companyId, "roster", employeeId), {
+      leftAt: new Date().toISOString(),
+    });
+    batch.update(doc(db, "companies", companyId), {
+      joinCode: input.joinCode.next,
+      joinCodeExpiresAt: input.joinCode.nextExpiresAt,
+    });
+    batch.set(doc(db, "joinCodes", input.joinCode.next), {
+      companyId,
+      expiresAt: input.joinCode.nextExpiresAt,
+    });
+    const current = normalizeJoinCode(input.joinCode.current);
+    if (current.length >= 10) batch.delete(doc(db, "joinCodes", current));
+    await batch.commit();
+  }
+
+  const chosen = (await refsForEmployee(companyId, "signups", employeeId)).map((item) =>
+    signupFromDoc(item.id, asRecord(item.data())),
+  );
+  const running = await stillRunning(companyId, chosen.map((signup) => signup.shiftId));
+  for (const signup of chosen) {
+    if (!running.has(signup.shiftId)) continue;
+    const released = await removeSignupRemote(companyId, signup);
+    if (!released.ok) throw new Error(released.reason);
+  }
+  for (const name of ["signups", "assignments", "hours", "availability", "timeOff"]) {
+    await deleteRefs((await refsForEmployee(companyId, name, employeeId)).map((item) => item.ref));
+  }
+  await deleteRefs([
+    doc(db, "companies", companyId, "claims", employeeId),
+    doc(db, "companies", companyId, "directory", employeeId),
+  ]);
+}
+
+export async function finishRemovalRemote(companyId: string, employeeId: string): Promise<void> {
+  if (!canUseFirestore()) return;
+  await deleteDoc(doc(getFirebaseFirestore(), "companies", companyId, "roster", employeeId));
+}
+
+/**
+ * Someone leaves by themselves. Their upcoming shifts open up again and their
+ * availability, time off and email are erased. Hours they sent stay with the manager.
+ */
+export async function leaveCompanyRemote(
+  userId: string,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  if (!canUseFirestore()) return { ok: true };
+  const db = getFirebaseFirestore();
+  try {
+    const membership = await loadMembershipRemote(userId);
+    if (!membership) return { ok: true };
+    if (membership.role !== "EMPLOYEE") {
+      return { ok: false, reason: "Delete your company first. Your account manages it." };
+    }
+    const { companyId, employeeId } = membership;
+    const [signups, assignments, availability, timeOff] = await Promise.all(
+      ["signups", "assignments", "availability", "timeOff"].map((name) =>
+        refsForEmployee(companyId, name, employeeId),
+      ),
+    );
+    const shiftOf = (item: (typeof signups)[number]) => asString(asRecord(item.data()).shiftId);
+    const running = await stillRunning(companyId, [...signups, ...assignments].map(shiftOf));
+
+    for (const signup of signups) {
+      if (!running.has(shiftOf(signup))) continue;
+      const left = await cancelShiftRemote(companyId, employeeId, shiftOf(signup), signup.id);
+      if (!left.ok) return { ok: false, reason: left.reason };
+    }
+    await deleteRefs(availability.map((item) => item.ref));
+
+    const company = (...path: string[]) => doc(db, "companies", companyId, ...path);
+    const [claim, directory, roster] = await Promise.all([
+      getDoc(company("claims", employeeId)),
+      getDoc(company("directory", employeeId)),
+      getDoc(company("roster", employeeId)),
+    ]);
+    // Everything here depends on the membership, so it goes together with it.
+    const batch = writeBatch(db);
+    for (const item of assignments) if (running.has(shiftOf(item))) batch.delete(item.ref);
+    for (const item of timeOff) batch.delete(item.ref);
+    if (claim.exists()) batch.delete(claim.ref);
+    if (directory.exists()) batch.delete(directory.ref);
+    if (roster.exists()) batch.update(roster.ref, { leftAt: new Date().toISOString() });
+    batch.delete(doc(db, "joinReceipts", userId));
+    batch.delete(doc(db, "memberships", userId));
+    await batch.commit();
+    return { ok: true };
+  } catch {
+    return {
+      ok: false,
+      reason: "Could not remove your data. Check your connection and try again.",
+    };
+  }
+}
+
+/** Tells an open page that the manager ended this person's access. */
+export function watchMembership(userId: string, onGone: () => void): Unsubscribe | null {
+  if (!canUseFirestore()) return null;
+  return onSnapshot(
+    doc(getFirebaseFirestore(), "memberships", userId),
+    (snap) => {
+      if (!snap.exists() && !snap.metadata.fromCache) onGone();
+    },
+    () => {},
+  );
 }
 
 export async function updateRosterNameRemote(

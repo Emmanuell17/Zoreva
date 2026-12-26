@@ -16,6 +16,7 @@ import {
   flushScheduleSave,
   persistActiveSchedule,
   registerScheduleBridge,
+  removeActiveEmployee,
 } from "@/lib/company/store";
 import { assignmentConflicts } from "@/lib/availability/conflicts";
 import { getEmployeeName } from "@/lib/services/employees";
@@ -572,6 +573,28 @@ export function takeOffShift(
     const released = await takeOff(shift, employeeId);
     if (!released.ok) return released;
     return commitMutation();
+  });
+}
+
+/** Takes the person off every shift, erases their records and ends their access. */
+export function removeEmployee(
+  employeeId: string,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  return enqueue(async () => {
+    const denied = managerDenied();
+    if (denied) return denied;
+    return removeActiveEmployee(employeeId, () => {
+      const without = (ids?: string[] | null) => (ids ?? []).filter((id) => id !== employeeId);
+      signups.filter((signup) => signup.employeeId === employeeId).forEach(rememberRemoval);
+      shifts = shifts.map((shift) => ({
+        ...shift,
+        assigneeIds: without(shift.assigneeIds),
+        confirmedAssigneeIds: without(shift.confirmedAssigneeIds),
+      }));
+      signups = signups.filter((signup) => signup.employeeId !== employeeId);
+      hours = hours.filter((entry) => entry.employeeId !== employeeId);
+      return commitMutation();
+    });
   });
 }
 

@@ -1078,3 +1078,120 @@ test("a manager can take someone off a shift, and assigned people confirm for th
   await assertSucceeds(updateDoc(doc(employee, path), { confirmedAt: now }));
   await assertFails(updateDoc(doc(employee, path), { confirmedAt: "" }));
 });
+
+/** emp1 as someone with twelve bookings, a long time-off record and sent hours. */
+async function seedBusyEmployee() {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    const co = (path: string) => doc(db, `companies/co1/${path}`);
+    await setDoc(doc(db, "joinReceipts/emp1"), { companyId: "co1", code: "ABCDE23456", createdAt: Date.now() });
+    await setDoc(doc(db, "joinCodes/ABCDE23456"), { companyId: "co1", expiresAt: LATER });
+    await setDoc(co("roster/co1_emp1"), {
+      id: "co1_emp1", name: "Emp", role: "EMPLOYEE", companyId: "co1", createdAt: "2026-10-26T00:00:00.000Z",
+    });
+    await setDoc(co("directory/co1_emp1"), { email: "emp1@cafe.test" });
+    await setDoc(co("claims/co1_emp1"), claimData("co1_emp1", [{ shiftId: "a0" }]));
+    for (let index = 0; index < 12; index += 1) {
+      await setDoc(co(`assignments/co1_emp1~a${index}`), {
+        employeeId: "co1_emp1", shiftId: `a${index}`, date: "2026-10-27", startTime: "09:00", endTime: "17:00",
+      });
+    }
+    for (let index = 0; index < 40; index += 1) {
+      await setDoc(co(`timeOff/t${index}`), { employeeId: "co1_emp1", status: "approved" });
+    }
+    await setDoc(co("hours/h1"), { employeeId: "co1_emp1", shiftId: "a0" });
+    await setDoc(co("availability/w1"), { employeeId: "co1_emp1" });
+    await setDoc(co("signups/co1_emp1~old"), selectedSignup("co1_emp1", "old"));
+  });
+}
+
+test("someone can leave in one write, but cannot erase records while staying or take hours along", async () => {
+  await seedBusyEmployee();
+  const db = testEnv.authenticatedContext("emp1").firestore();
+  const co = (path: string) => doc(db, `companies/co1/${path}`);
+  const leave = (end: boolean) => {
+    const batch = writeBatch(db);
+    for (let index = 0; index < 12; index += 1) batch.delete(co(`assignments/co1_emp1~a${index}`));
+    for (let index = 0; index < 40; index += 1) batch.delete(co(`timeOff/t${index}`));
+    batch.delete(co("claims/co1_emp1"));
+    batch.delete(co("directory/co1_emp1"));
+    batch.update(co("roster/co1_emp1"), { leftAt: new Date().toISOString() });
+    if (end) {
+      batch.delete(doc(db, "joinReceipts/emp1"));
+      batch.delete(doc(db, "memberships/emp1"));
+    }
+    return batch.commit();
+  };
+  await assertFails(leave(false));
+  await assertFails(deleteDoc(co("assignments/co1_emp1~a0")));
+  await assertFails(deleteDoc(co("claims/co1_emp1")));
+  await assertFails(deleteDoc(doc(db, "joinReceipts/emp1")));
+  await assertFails(deleteDoc(doc(db, "memberships/emp1")));
+  await assertFails(deleteDoc(doc(db, "memberships/owner1")));
+  const withHours = writeBatch(db);
+  withHours.delete(co("hours/h1"));
+  withHours.update(co("roster/co1_emp1"), { leftAt: new Date().toISOString() });
+  withHours.delete(doc(db, "memberships/emp1"));
+  await assertFails(withHours.commit());
+
+  await assertSucceeds(leave(true));
+  await assertFails(getDoc(co("published/schedule")));
+
+  // The same account can join again, and that clears the mark.
+  const join = writeBatch(db);
+  join.set(doc(db, "memberships/emp1"), {
+    userId: "emp1", companyId: "co1", employeeId: "co1_emp1", role: "EMPLOYEE",
+  });
+  join.set(doc(db, "joinReceipts/emp1"), { companyId: "co1", code: "ABCDE23456", createdAt: Date.now() });
+  join.set(co("roster/co1_emp1"), {
+    id: "co1_emp1", name: "Emp", role: "EMPLOYEE", companyId: "co1", createdAt: new Date().toISOString(),
+  });
+  await assertSucceeds(join.commit());
+});
+
+test("a manager can end access and erase someone, only in their own company and only once marked", async () => {
+  await seedBusyEmployee();
+  const code = "NEWCD23456";
+  const remove = (uid: string) => {
+    const db = testEnv.authenticatedContext(uid).firestore();
+    const batch = writeBatch(db);
+    batch.delete(doc(db, "memberships/emp1"));
+    batch.delete(doc(db, "joinReceipts/emp1"));
+    batch.update(doc(db, "companies/co1/roster/co1_emp1"), { leftAt: new Date().toISOString() });
+    batch.update(doc(db, "companies/co1"), { joinCode: code, joinCodeExpiresAt: LATER });
+    batch.set(doc(db, "joinCodes", code), { companyId: "co1", expiresAt: LATER });
+    batch.delete(doc(db, "joinCodes/ABCDE23456"));
+    return batch.commit();
+  };
+  const records = [
+    ...Array.from({ length: 12 }, (_, index) => `assignments/co1_emp1~a${index}`),
+    "signups/co1_emp1~old", "hours/h1", "availability/w1", "timeOff/t0",
+    "claims/co1_emp1", "directory/co1_emp1", "roster/co1_emp1",
+  ];
+  const manager = testEnv.authenticatedContext("owner1").firestore();
+  const other = testEnv.authenticatedContext("owner2").firestore();
+  const erase = (path: string) => deleteDoc(doc(manager, `companies/co1/${path}`));
+
+  for (const path of ["hours/h1", "claims/co1_emp1", "roster/co1_emp1", "signups/co1_emp1~old"]) {
+    await assertFails(erase(path));
+  }
+  await assertFails(remove("owner2"));
+  await assertFails(remove("emp2"));
+  await assertFails(deleteDoc(doc(other, "memberships/emp1")));
+  await assertFails(deleteDoc(doc(manager, "memberships/owner1")));
+  await assertSucceeds(remove("owner1"));
+
+  // Access is over, and neither the old code nor the old receipt lets them back in.
+  const removed = testEnv.authenticatedContext("emp1").firestore();
+  await assertFails(getDoc(doc(removed, "companies/co1/published/schedule")));
+  const join = writeBatch(removed);
+  join.set(doc(removed, "memberships/emp1"), {
+    userId: "emp1", companyId: "co1", employeeId: "co1_emp1", role: "EMPLOYEE",
+  });
+  join.set(doc(removed, "joinReceipts/emp1"), { companyId: "co1", code: "ABCDE23456", createdAt: Date.now() });
+  await assertFails(join.commit());
+
+  await assertFails(updateDoc(doc(manager, "companies/co1/roster/co1_emp1"), { leftAt: "" }));
+  await assertFails(deleteDoc(doc(other, "companies/co1/hours/h1")));
+  for (const path of records) await assertSucceeds(erase(path));
+});
