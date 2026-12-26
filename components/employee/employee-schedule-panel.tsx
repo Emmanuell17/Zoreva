@@ -17,7 +17,7 @@ import { useShiftCommand } from "@/hooks/use-shift-command";
 import { shiftsForEmployee } from "@/lib/rota/week";
 import { confirmShift, leaveShift } from "@/lib/services/schedule";
 import { isUpcomingShift } from "@/lib/shift-utils";
-import { formatDayLabel, formatTimeRange, getSignupStatusLabel } from "@/lib/utils";
+import { formatDayLabel, formatTimeRange } from "@/lib/utils";
 import type { Shift } from "@/types";
 
 export function EmployeeSchedulePanel() {
@@ -76,7 +76,7 @@ export function EmployeeSchedulePanel() {
           </Link>
         }
       >
-        {scheduled.map(({ shift, signup }) => (
+        {scheduled.map(({ shift, signup, confirmed }) => (
           <ShiftCard
             key={shift.id}
             date={shift.date}
@@ -85,16 +85,15 @@ export function EmployeeSchedulePanel() {
             label={shift.label}
             note={shift.note}
             badges={
-              <Badge
-                variant={!signup || signup.status === "CONFIRMED" ? "confirmed" : "pending"}
-              >
-                {signup ? getSignupStatusLabel(signup.status) : "Set by your manager"}
+              <Badge variant={confirmed ? "confirmed" : "pending"}>
+                {confirmed ? "Confirmed" : "Not confirmed"}
               </Badge>
             }
+            meta={signup ? null : "Planned by your manager. If you can't work it, tell them."}
             actions={
-              signup ? (
+              signup || !confirmed ? (
                 <>
-                {signup.status !== "CONFIRMED" ? (
+                {!confirmed ? (
                   <Button
                     loading={pending === `confirm:${shift.id}`}
                     disabled={pending !== null}
@@ -103,14 +102,16 @@ export function EmployeeSchedulePanel() {
                     I&apos;m coming
                   </Button>
                 ) : null}
-                <Button
-                  variant="ghost"
-                  loading={pending === `leave:${shift.id}`}
-                  disabled={pending !== null}
-                  onClick={() => setLeaving(shift)}
-                >
-                  Leave shift
-                </Button>
+                {signup ? (
+                  <Button
+                    variant="ghost"
+                    loading={pending === `leave:${shift.id}`}
+                    disabled={pending !== null}
+                    onClick={() => setLeaving(shift)}
+                  >
+                    Leave shift
+                  </Button>
+                ) : null}
                 </>
               ) : null
             }

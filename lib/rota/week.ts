@@ -102,7 +102,24 @@ export function peopleOnShift(
   return [...ids];
 }
 
-export type EmployeeShift = { shift: Shift; signup: ShiftSignup | null };
+export function hasConfirmed(
+  shift: Pick<Shift, "id" | "confirmedAssigneeIds">,
+  employeeId: string,
+  signups: ShiftSignup[],
+): boolean {
+  const signup = signups.find(
+    (item) => item.shiftId === shift.id && item.employeeId === employeeId,
+  );
+  if (signup) return signup.status === "CONFIRMED";
+  return (shift.confirmedAssigneeIds ?? []).includes(employeeId);
+}
+
+export type EmployeeShift = {
+  shift: Shift;
+  /** Missing when the manager put the person on the shift. */
+  signup: ShiftSignup | null;
+  confirmed: boolean;
+};
 
 /** Published shifts a person chose themselves or was put on by their manager. */
 export function shiftsForEmployee(
@@ -114,8 +131,10 @@ export function shiftsForEmployee(
     const signup = signups.find(
       (item) => item.shiftId === shift.id && item.employeeId === employeeId,
     );
-    if (signup) return [{ shift, signup }];
-    return (shift.assigneeIds ?? []).includes(employeeId) ? [{ shift, signup: null }] : [];
+    if (!signup && !(shift.assigneeIds ?? []).includes(employeeId)) return [];
+    return [
+      { shift, signup: signup ?? null, confirmed: hasConfirmed(shift, employeeId, signups) },
+    ];
   });
 }
 

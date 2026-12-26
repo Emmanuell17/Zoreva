@@ -21,6 +21,7 @@ import {
   coverageForShift,
   coverageForShifts,
   formatWeekRange,
+  hasConfirmed,
   nextWeekKey,
   peopleOnShift,
   previousWeekKey,
@@ -71,15 +72,18 @@ export function AdminShiftsPanel() {
   const weekShifts = sortShifts(shiftsInWeek(shifts, weekStart));
   const coverage = coverageForShifts(weekShifts, signups);
   const drafts = weekShifts.filter((shift) => shift.status === "draft");
-  const waiting = signups.filter(
-    (signup) =>
-      signup.status === "SELECTED" && weekShifts.some((shift) => shift.id === signup.shiftId),
-  ).length;
+  const waiting = weekShifts
+    .filter((shift) => shift.status !== "draft")
+    .flatMap((shift) =>
+      peopleOnShift(shift, signups).filter((id) => !hasConfirmed(shift, id, signups)),
+    ).length;
   const hasLastWeek = shiftsInWeek(shifts, previousWeekKey(weekStart)).length > 0;
   const employees = company?.employees ?? [];
   const hasTeam = employees.some((employee) => isJoinedMember(employee, company?.id ?? ""));
   const activeShift =
     dialog && "shiftId" in dialog ? shifts.find((shift) => shift.id === dialog.shiftId) : undefined;
+
+  const activeCount = activeShift ? peopleOnShift(activeShift, signups).length : 0;
 
   function showWeek(start: string) {
     setWeekStart(start);
@@ -317,7 +321,9 @@ export function AdminShiftsPanel() {
         description={
           dialog?.kind === "publish"
             ? "Your team will see these shifts and can take the open spots."
-            : "A shift that someone has already chosen can't be removed."
+            : activeCount > 0
+              ? `${plural(activeCount, "person is", "people are")} on this shift. They will be taken off, so let them know.`
+              : "Nobody is on this shift yet."
         }
       >
         <div className="flex justify-end gap-2">
@@ -401,19 +407,14 @@ function ShiftBlock({
             {[isDraft ? "Draft" : null, shift.label].filter(Boolean).join(" · ")}
           </span>
         ) : null}
-        {peopleOnShift(shift, signups).map((employeeId) => {
-          const signup = signups.find(
-            (item) => item.shiftId === shift.id && item.employeeId === employeeId,
-          );
-          return (
-            <PersonChip
+        {peopleOnShift(shift, signups).map((employeeId) => (
+          <PersonChip
               key={employeeId}
               name={getEmployeeName(employeeId)}
               tone={tone}
-              confirmed={signup?.status !== "SELECTED"}
+              confirmed={hasConfirmed(shift, employeeId, signups)}
             />
-          );
-        })}
+        ))}
         {open > 0 ? (
           <span className="rounded border border-dashed border-muted/60 px-1.5 py-0.5 text-xs text-muted">
             {open} open

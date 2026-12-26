@@ -654,7 +654,11 @@ export function ownerIdFromAuth(options: {
   return null;
 }
 
-async function publishManagerCompany(company: Company, uid: string): Promise<Company | null> {
+async function publishManagerCompany(
+  company: Company,
+  uid: string,
+  legacy: boolean,
+): Promise<Company | null> {
   if (company.ownerId !== uid) return null;
   const rotated = withSecureJoinCode(company);
   const membership = await loadMembershipRemote(uid);
@@ -673,6 +677,10 @@ async function publishManagerCompany(company: Company, uid: string): Promise<Com
       if (isPermissionDenied(error)) return null;
       throw error;
     }
+  }
+  // Rewriting everything on each visit could undo a change made elsewhere.
+  if (membership && !legacy && rotated.company.joinCode === normalizeJoinCode(company.joinCode)) {
+    return saveCompanyLocal(rotated.company);
   }
   try {
     await migrateManagerWorkspaceRemote(rotated.company, rotated.previousJoinCode);
@@ -756,7 +764,7 @@ export async function hydrateWorkspace(options: {
       if (loaded && loaded.company.ownerId === options.uid) {
         let published: Company | null = null;
         try {
-          published = await publishManagerCompany(loaded.company, options.uid);
+          published = await publishManagerCompany(loaded.company, options.uid, loaded.legacy);
         } catch (error) {
           if (error instanceof CompanyReadError) {
             reportWorkspaceError(error.message);
@@ -822,7 +830,7 @@ export async function hydrateWorkspace(options: {
         if (loaded && loaded.company.ownerId === options.uid) {
           let published: Company | null = null;
           try {
-            published = await publishManagerCompany(loaded.company, options.uid);
+            published = await publishManagerCompany(loaded.company, options.uid, loaded.legacy);
           } catch (error) {
             if (error instanceof CompanyReadError) {
               reportWorkspaceError(error.message);

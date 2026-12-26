@@ -147,7 +147,7 @@ types/               Domain types (Shift, Signup, Hours, Company)
 
 ## Getting started
 
-**Requirements:** Node.js 18+ and npm
+**Requirements:** Node.js 20.9+ and npm
 
 ```bash
 git clone https://github.com/Emmanuell17/Zoreva.git

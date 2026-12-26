@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Schibsted_Grotesk } from "next/font/google";
 import { Providers } from "@/components/providers";
+import { SITE_DESCRIPTION, SITE_URL } from "@/lib/site";
 import "./globals.css";
 
 const schibsted = Schibsted_Grotesk({
@@ -8,19 +9,16 @@ const schibsted = Schibsted_Grotesk({
   subsets: ["latin", "latin-ext"],
 });
 
-const description =
-  "Plan the week around when people can work, publish it, and see who has confirmed before the shift starts.";
-
 export const metadata: Metadata = {
-  metadataBase: new URL("https://zorevashift.xyz"),
+  metadataBase: new URL(SITE_URL),
   title: { default: "Zoreva: availability and shift planning", template: "%s · Zoreva" },
-  description,
+  description: SITE_DESCRIPTION,
   applicationName: "Zoreva",
   openGraph: {
     type: "website",
     siteName: "Zoreva",
     title: "Know who's coming to work",
-    description,
+    description: SITE_DESCRIPTION,
     url: "/",
   },
 };

@@ -1,5 +1,5 @@
-import { getFirestore, type Firestore } from "firebase/firestore";
-import { getFirebaseApp, isFirebaseConfigured } from "@/lib/firebase/config";
+import { connectFirestoreEmulator, getFirestore, type Firestore } from "firebase/firestore";
+import { getFirebaseApp, isFirebaseConfigured, usesFirebaseEmulators } from "@/lib/firebase/config";
 
 let firestoreInstance: Firestore | null = null;
 
@@ -10,6 +10,7 @@ export function getFirebaseFirestore(): Firestore {
 
   if (!firestoreInstance) {
     firestoreInstance = getFirestore(getFirebaseApp());
+    if (usesFirebaseEmulators()) connectFirestoreEmulator(firestoreInstance, "127.0.0.1", 8095);
   }
 
   return firestoreInstance;

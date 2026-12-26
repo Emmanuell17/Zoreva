@@ -1007,3 +1007,74 @@ test("booking, cancelling and assigning still work for someone who already holds
   });
   await assertSucceeds(cancel.commit());
 });
+
+test("a manager can take someone off a shift, and assigned people confirm for themselves", async () => {
+  const booking = (index: number) => {
+    const date = `2026-10-${String(index + 1).padStart(2, "0")}`;
+    const span = civilInterval(date, "09:00", "17:00");
+    assert.ok(span);
+    return {
+      shiftId: `busy${index}`,
+      date,
+      startTime: "09:00",
+      endTime: "17:00",
+      startMin: span.start,
+      endMin: span.end,
+    };
+  };
+  // The most a person can hold: eleven chosen and one assigned.
+  const held = Array.from({ length: 12 }, (_, index) => booking(index));
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    for (const { shiftId, ...clock } of held) {
+      const chosen = shiftId !== "busy11";
+      await setDoc(doc(db, `companies/co1/openings/${shiftId}`), {
+        ...clock, slots: 2, taken: chosen ? 1 : 0, endAt: LATER, heldSignupId: "",
+      });
+      if (chosen) {
+        await setDoc(doc(db, `companies/co1/signups/co1_emp1~${shiftId}`), selectedSignup("co1_emp1", shiftId));
+      }
+    }
+    await setDoc(doc(db, "companies/co1/claims/co1_emp1"), { employeeId: "co1_emp1", bookings: held });
+    await setDoc(doc(db, "companies/co1/assignments/co1_emp1~busy11"), { employeeId: "co1_emp1", ...held[11] });
+  });
+
+  const takeOff = (uid: string, parts: { claim?: boolean; seat?: boolean } = {}) => {
+    const db = testEnv.authenticatedContext(uid).firestore();
+    const batch = writeBatch(db);
+    batch.delete(doc(db, "companies/co1/signups/co1_emp1~busy4"));
+    if (parts.seat !== false) {
+      batch.update(doc(db, "companies/co1/openings/busy4"), { taken: 0, heldSignupId: "co1_emp1~busy4" });
+    }
+    if (parts.claim !== false) {
+      batch.set(doc(db, "companies/co1/claims/co1_emp1"), {
+        employeeId: "co1_emp1",
+        bookings: held.filter((item) => item.shiftId !== "busy4"),
+      });
+    }
+    return batch.commit();
+  };
+  await assertFails(takeOff("owner2"));
+  await assertFails(takeOff("emp2"));
+  await assertFails(takeOff("owner1", { claim: false }));
+  await assertFails(takeOff("owner1", { seat: false }));
+
+  // The claim cannot drop a shift while the person is still on it.
+  const manager = testEnv.authenticatedContext("owner1").firestore();
+  await assertFails(
+    setDoc(doc(manager, "companies/co1/claims/co1_emp1"), {
+      employeeId: "co1_emp1",
+      bookings: held.filter((item) => item.shiftId !== "busy4"),
+    }),
+  );
+  await assertSucceeds(takeOff("owner1"));
+
+  const path = "companies/co1/assignments/co1_emp1~busy11";
+  const now = new Date().toISOString();
+  const employee = testEnv.authenticatedContext("emp1").firestore();
+  await assertFails(updateDoc(doc(manager, path), { confirmedAt: now }));
+  await assertFails(updateDoc(doc(testEnv.authenticatedContext("emp2").firestore(), path), { confirmedAt: now }));
+  await assertFails(updateDoc(doc(employee, path), { confirmedAt: now, startTime: "10:00" }));
+  await assertSucceeds(updateDoc(doc(employee, path), { confirmedAt: now }));
+  await assertFails(updateDoc(doc(employee, path), { confirmedAt: "" }));
+});

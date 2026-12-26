@@ -274,7 +274,14 @@ export function publishedSchedulePayload(company: Company): Record<string, unkno
   return {
     companyName: company.companyName,
     shiftTemplates: company.shiftTemplates,
-    shifts: company.shifts.filter((shift) => shift.status !== "draft"),
+    shifts: company.shifts
+      .filter((shift) => shift.status !== "draft")
+      .map((shift) => {
+        // Each person's own assignment record holds their confirmation.
+        const stored = { ...shift };
+        delete stored.confirmedAssigneeIds;
+        return stored;
+      }),
   };
 }
 

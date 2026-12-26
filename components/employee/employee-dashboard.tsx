@@ -51,7 +51,7 @@ export function EmployeeDashboard() {
   ).length;
 
   // A shift that is about to start matters more than paperwork for one that ended.
-  const toConfirm = upcoming.find(({ signup }) => signup?.status === "SELECTED");
+  const toConfirm = upcoming.find(({ confirmed }) => !confirmed);
   const hoursNow = toConfirm ? undefined : hoursDue[0];
   const next = toConfirm || hoursNow ? undefined : upcoming[0];
 
@@ -121,7 +121,7 @@ export function EmployeeDashboard() {
           </NextStep>
         ) : next ? (
           <NextStep
-            title={next.signup ? "Your next shift is confirmed" : "Your next shift"}
+            title="Your next shift is confirmed"
             shift={next.shift}
           />
         ) : (

@@ -125,15 +125,19 @@ service cloud.firestore {
         && resource.data.endAt > request.time.toMillis();
     }
 
+    // People give up their own seat. The manager can take anyone off a shift.
     function releasesSeat(companyId, shiftId) {
-      return isEmployee(companyId)
+      return isMember(companyId)
         && request.resource.data.taken == resource.data.taken - 1
         && request.resource.data.taken >= 0
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['taken', 'heldSignupId'])
         && request.resource.data.heldSignupId.size() > 0
         && exists(signupPath(companyId, request.resource.data.heldSignupId))
         && !existsAfter(signupPath(companyId, request.resource.data.heldSignupId))
-        && get(signupPath(companyId, request.resource.data.heldSignupId)).data.employeeId == memberData().employeeId
+        && (
+          isManager(companyId)
+          || get(signupPath(companyId, request.resource.data.heldSignupId)).data.employeeId == memberData().employeeId
+        )
         && get(signupPath(companyId, request.resource.data.heldSignupId)).data.shiftId == shiftId;
     }
 
@@ -532,6 +536,7 @@ service cloud.firestore {
             || (
               isManager(companyId)
               && !existsAfter(assignmentPath(companyId, employeeId, shiftId))
+              && !existsAfter(signupPath(companyId, employeeId + '~' + shiftId))
             )
             || (
               (ownClaim(companyId, employeeId) || isManager(companyId))
@@ -566,7 +571,15 @@ service cloud.firestore {
             getAfter(claimPath(companyId, request.resource.data.employeeId)).data.bookings,
             request.resource.data.shiftId
           );
-        allow update: if false;
+
+        // The person on the shift confirms once. Nothing else about it can change.
+        allow update: if isEmployee(companyId)
+          && resource.data.employeeId == memberData().employeeId
+          && !resource.data.keys().hasAny(['confirmedAt'])
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['confirmedAt'])
+          && request.resource.data.confirmedAt is string
+          && request.resource.data.confirmedAt.size() < 40;
+
         allow delete: if closing(companyId)
           || (
             isManager(companyId)
@@ -616,8 +629,10 @@ service cloud.firestore {
           ])
           && request.resource.data.confirmedAt is string;
 
-        allow delete: if closing(companyId) || isEmployee(companyId)
-          && resource.data.employeeId == memberData().employeeId
+        allow delete: if closing(companyId) || (
+            isManager(companyId)
+            || (isEmployee(companyId) && resource.data.employeeId == memberData().employeeId)
+          )
           && exists(openingPath(companyId, resource.data.shiftId))
           && getAfter(openingPath(companyId, resource.data.shiftId)).data.taken == get(openingPath(companyId, resource.data.shiftId)).data.taken - 1
           && getAfter(openingPath(companyId, resource.data.shiftId)).data.heldSignupId == signupId

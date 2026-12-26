@@ -72,6 +72,8 @@ export type Shift = {
   note?: string | null;
   positions?: string[] | null;
   assigneeIds?: string[] | null;
+  /** People from `assigneeIds` who said they are coming. */
+  confirmedAssigneeIds?: string[] | null;
   status?: "draft" | "published";
   companyId?: string | null;
   createdAt?: string | Date;

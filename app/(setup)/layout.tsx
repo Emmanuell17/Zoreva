@@ -1,5 +1,8 @@
+import type { Metadata } from "next";
 import { Wordmark } from "@/components/ui/wordmark";
 import { RequireAuth } from "@/components/auth/require-auth";
+
+export const metadata: Metadata = { robots: { index: false } };
 
 export default function SetupLayout({
   children,

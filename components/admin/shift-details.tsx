@@ -6,9 +6,9 @@ import { Button } from "@/components/ui/button";
 import { Modal } from "@/components/ui/modal";
 import { Notice } from "@/components/ui/notice";
 import { isJoinedMember } from "@/lib/company/membership";
-import { coverageForShift, formatShiftDay, peopleOnShift } from "@/lib/rota/week";
+import { coverageForShift, formatShiftDay, hasConfirmed, peopleOnShift } from "@/lib/rota/week";
 import { getEmployeeName } from "@/lib/services";
-import { assignEmployee, unassignEmployee } from "@/lib/services/schedule";
+import { assignEmployee, takeOffShift } from "@/lib/services/schedule";
 import { formatTimeRange } from "@/lib/utils";
 import type { Shift, ShiftSignup, User } from "@/types";
 
@@ -72,9 +72,9 @@ export function ShiftDetails({
     });
   }
 
-  function unassign(employeeId: string) {
+  function remove(employeeId: string) {
     void run(employeeId, async () => {
-      const result = await unassignEmployee(shift.id, employeeId);
+      const result = await takeOffShift(shift.id, employeeId);
       if (!result.ok) setError(result.reason);
     });
   }
@@ -98,25 +98,24 @@ export function ShiftDetails({
             <h3 className="mb-1 text-sm font-medium text-muted">On this shift</h3>
             <ul className="divide-y divide-border">
               {onShift.map((employeeId) => {
-                const signup = signups.find(
-                  (item) => item.shiftId === shift.id && item.employeeId === employeeId,
-                );
+                const confirmed = hasConfirmed(shift, employeeId, signups);
                 return (
-                  <li key={employeeId} className="flex min-h-12 items-center justify-between gap-3">
-                    <span className="min-w-0 truncate font-medium">{getEmployeeName(employeeId)}</span>
-                    {signup ? (
-                      <Badge variant={signup.status === "CONFIRMED" ? "success" : "pending"}>
-                        {signup.status === "CONFIRMED" ? "Confirmed" : "Not confirmed yet"}
+                  <li key={employeeId} className="flex min-h-12 items-center gap-3">
+                    <span className="min-w-0 flex-1 truncate font-medium">
+                      {getEmployeeName(employeeId)}
+                    </span>
+                    {isDraft ? null : (
+                      <Badge variant={confirmed ? "success" : "pending"}>
+                        {confirmed ? "Confirmed" : "Not confirmed yet"}
                       </Badge>
-                    ) : finished ? (
-                      <Badge>Placed by you</Badge>
-                    ) : (
+                    )}
+                    {finished ? null : (
                       <Button
                         size="sm"
                         variant="ghost"
                         loading={busy === employeeId}
                         disabled={busy !== null}
-                        onClick={() => unassign(employeeId)}
+                        onClick={() => remove(employeeId)}
                       >
                         Take off
                       </Button>

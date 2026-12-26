@@ -14,7 +14,7 @@ import { useSchedule } from "@/hooks/use-schedule";
 import { assignmentConflicts } from "@/lib/availability/conflicts";
 import { useShiftCommand } from "@/hooks/use-shift-command";
 import { groupByDay } from "@/lib/group-by-day";
-import { coverageForShift, isPublishedShift } from "@/lib/rota/week";
+import { coverageForShift, hasConfirmed, isPublishedShift } from "@/lib/rota/week";
 import { confirmShift, selectShift } from "@/lib/services/schedule";
 import { employeeHasOverlap, isUpcomingShift } from "@/lib/shift-utils";
 
@@ -118,22 +118,18 @@ export function EmployeeChoosePanel() {
                     mine || planned ? (
                       <Badge
                         variant={
-                          !mine || mine.status === "CONFIRMED" ? "confirmed" : "pending"
+                          hasConfirmed(shift, employeeId, signups) ? "confirmed" : "pending"
                         }
                       >
-                        {mine?.status === "CONFIRMED"
-                          ? "You're coming"
-                          : mine
-                            ? "Not confirmed yet"
-                            : "You are scheduled"}
+                        {hasConfirmed(shift, employeeId, signups) ? "You're coming" : "Not confirmed yet"}
                       </Badge>
                     ) : (
                       <SpotsBadge remaining={remaining} slots={shift.slots} />
                     )
                   }
                   actions={
-                    mine ? (
-                      mine.status !== "CONFIRMED" ? (
+                    mine || planned ? (
+                      !hasConfirmed(shift, employeeId, signups) ? (
                         <Button
                           className="max-sm:w-full"
                           loading={pending === `confirm:${shift.id}`}
@@ -143,7 +139,7 @@ export function EmployeeChoosePanel() {
                           I&apos;m coming
                         </Button>
                       ) : null
-                    ) : planned ? null : blocked ? (
+                    ) : blocked ? (
                       <p className="text-sm text-warn">{asYou(blocked.reason)}</p>
                     ) : remaining <= 0 ? (
                       <Button size="sm" variant="secondary" disabled>

@@ -49,7 +49,7 @@ export function buildReminders(
   const now = new Date();
   const reminders: AppNotification[] = [];
 
-  for (const { shift, signup } of shiftsForEmployee(employeeId, state.shifts, state.signups)) {
+  for (const { shift, signup, confirmed } of shiftsForEmployee(employeeId, state.shifts, state.signups)) {
     const key = signup?.id ?? shift.id;
     const when = `${formatDayLabel(shift.date)} · ${formatTimeRange(shift.startTime, shift.endTime)}`;
 
@@ -67,14 +67,14 @@ export function buildReminders(
       continue;
     }
 
-    if (signup && signup.status !== "CONFIRMED") {
+    if (!confirmed) {
       reminders.push({
         id: `confirm:${key}`,
         title: "Confirm your shift",
         body: `Please confirm you are coming: ${when}.`,
         href: "/employee/schedule",
         read: readIds.has(`confirm:${key}`),
-        createdAt: signup.selectedAt,
+        createdAt: signup?.selectedAt ?? shift.createdAt ?? shift.date,
         type: "CONFIRM",
       });
       continue;
@@ -84,7 +84,7 @@ export function buildReminders(
       reminders.push({
         id: `shift:${key}`,
         title: "Upcoming shift",
-        body: signup ? `You are confirmed for ${when}.` : `Your manager put you on ${when}.`,
+        body: `You are confirmed for ${when}.`,
         href: "/employee/schedule",
         read: readIds.has(`shift:${key}`),
         createdAt: signup?.confirmedAt ?? signup?.selectedAt ?? shift.createdAt ?? shift.date,

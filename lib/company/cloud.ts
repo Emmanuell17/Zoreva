@@ -377,37 +377,43 @@ export type ManagerLoad = {
   legacy: boolean;
 };
 
-function applyAssignmentDocs(
-  shifts: Shift[],
-  assignments: { shiftId: string; employeeId: string }[],
-): Shift[] {
-  const byShift = new Map<string, string[]>();
+type AssignmentRecord = { shiftId: string; employeeId: string; confirmed: boolean };
+
+function assignmentFromDoc(value: unknown): AssignmentRecord[] {
+  const data = asRecord(value);
+  const shiftId = asString(data.shiftId);
+  const employeeId = asString(data.employeeId);
+  if (!shiftId || !employeeId) return [];
+  return [{ shiftId, employeeId, confirmed: asString(data.confirmedAt) !== "" }];
+}
+
+function applyAssignmentDocs(shifts: Shift[], assignments: AssignmentRecord[]): Shift[] {
+  const byShift = new Map<string, AssignmentRecord[]>();
   for (const item of assignments) {
     const list = byShift.get(item.shiftId) ?? [];
-    if (!list.includes(item.employeeId)) list.push(item.employeeId);
+    if (!list.some((saved) => saved.employeeId === item.employeeId)) list.push(item);
     byShift.set(item.shiftId, list);
   }
   if (byShift.size === 0) return shifts;
   return shifts.map((shift) => {
     const saved = byShift.get(shift.id);
     if (!saved) return shift;
-    return { ...shift, assigneeIds: saved };
+    return {
+      ...shift,
+      assigneeIds: saved.map((item) => item.employeeId),
+      confirmedAssigneeIds: saved.filter((item) => item.confirmed).map((item) => item.employeeId),
+    };
   });
 }
 
 async function readAssignments(
   companyId: string,
-): Promise<{ shiftId: string; employeeId: string }[]> {
+): Promise<AssignmentRecord[]> {
   try {
     const snap = await getDocs(
       collection(getFirebaseFirestore(), "companies", companyId, "assignments"),
     );
-    return snap.docs.flatMap((item) => {
-      const data = asRecord(item.data());
-      const shiftId = asString(data.shiftId);
-      const employeeId = asString(data.employeeId);
-      return shiftId && employeeId ? [{ shiftId, employeeId }] : [];
-    });
+    return snap.docs.flatMap((item) => assignmentFromDoc(item.data()));
   } catch (error) {
     failRead(error);
   }
@@ -424,7 +430,7 @@ function companyFromParts(input: {
   availability?: AvailabilityWindow[];
   timeOff?: TimeOffRequest[];
   legacyEmployees?: User[];
-  assignments?: { shiftId: string; employeeId: string }[];
+  assignments?: AssignmentRecord[];
 }): Company {
   const profile = input.profile ?? {};
   const schedule = input.schedule ?? {};
@@ -471,11 +477,13 @@ export async function loadManagerCompanyRemote(
     let hoursSnap: Awaited<ReturnType<typeof getDocs>> | null = null;
     let directorySnap: Awaited<ReturnType<typeof getDocs>> | null = null;
     try {
-      scheduleSnap = await getDoc(doc(db, "companies", companyId, "published", "schedule"));
-      rosterSnap = await getDocs(collection(db, "companies", companyId, "roster"));
-      signupSnap = await getDocs(collection(db, "companies", companyId, "signups"));
-      hoursSnap = await getDocs(collection(db, "companies", companyId, "hours"));
-      directorySnap = await getDocs(collection(db, "companies", companyId, "directory"));
+      [scheduleSnap, rosterSnap, signupSnap, hoursSnap, directorySnap] = await Promise.all([
+        getDoc(doc(db, "companies", companyId, "published", "schedule")),
+        getDocs(collection(db, "companies", companyId, "roster")),
+        getDocs(collection(db, "companies", companyId, "signups")),
+        getDocs(collection(db, "companies", companyId, "hours")),
+        getDocs(collection(db, "companies", companyId, "directory")),
+      ]);
     } catch (error) {
       // Membership may not exist yet. The owner can still read the company document.
       // A network failure is not an empty team.
@@ -506,7 +514,7 @@ export async function loadManagerCompanyRemote(
     }
 
     let staffing = { availability: [] as AvailabilityWindow[], timeOff: [] as TimeOffRequest[] };
-    let assignments: { shiftId: string; employeeId: string }[] = [];
+    let assignments: AssignmentRecord[] = [];
     try {
       staffing = await readStaffing(companyId);
       assignments = await readAssignments(companyId);
@@ -1201,6 +1209,80 @@ export async function releaseAssignmentRemote(
   }
 }
 
+export async function confirmAssignmentRemote(
+  companyId: string,
+  employeeId: string,
+  shiftId: string,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const assignmentId = signupDocumentId(employeeId, shiftId);
+  if (!canUseFirestore() || !assignmentId) return remoteBookingError(new Error("offline"));
+  const db = getFirebaseFirestore();
+  const ref = doc(db, "companies", companyId, "assignments", assignmentId);
+  try {
+    return await runTransaction(db, async (transaction) => {
+      const snap = await transaction.get(ref);
+      if (!snap.exists()) {
+        return { ok: false as const, reason: "You are no longer on this shift." };
+      }
+      if (!asString(asRecord(snap.data()).confirmedAt)) {
+        transaction.update(ref, { confirmedAt: new Date().toISOString() });
+      }
+      return { ok: true as const };
+    });
+  } catch (error) {
+    return remoteBookingError(error);
+  }
+}
+
+/** The manager takes someone off a shift that person chose. */
+export async function removeSignupRemote(
+  companyId: string,
+  signup: Pick<ShiftSignup, "id" | "employeeId" | "shiftId">,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  if (!canUseFirestore()) return remoteBookingError(new Error("offline"));
+  const db = getFirebaseFirestore();
+  const { employeeId, shiftId } = signup;
+  try {
+    await runTransaction(db, async (transaction) => {
+      const openingRef = doc(db, "companies", companyId, "openings", shiftId);
+      const signupRef = doc(db, "companies", companyId, "signups", signup.id);
+      const claimRef = doc(db, "companies", companyId, "claims", employeeId);
+      const openingSnap = await transaction.get(openingRef);
+      const signupSnap = await transaction.get(signupRef);
+      const claimSnap = await transaction.get(claimRef);
+      if (!signupSnap.exists()) return;
+      const taken = asRecord(openingSnap.data()).taken;
+      transaction.update(openingRef, {
+        taken: typeof taken === "number" ? taken - 1 : 0,
+        heldSignupId: signup.id,
+      });
+      transaction.delete(signupRef);
+      const bookings = claimSnap.exists() ? asRecord(claimSnap.data()).bookings : null;
+      if (!Array.isArray(bookings)) return;
+      const next = bookings.filter((item) => asString(asRecord(item).shiftId) !== shiftId);
+      if (next.length !== bookings.length) {
+        transaction.set(claimRef, { employeeId, bookings: next });
+      }
+    });
+    return { ok: true };
+  } catch (error) {
+    return remoteBookingError(error);
+  }
+}
+
+/** Ends an opening so a page that is out of date cannot book a removed shift. */
+export async function closeOpeningRemote(companyId: string, shiftId: string): Promise<boolean> {
+  if (!canUseFirestore()) return true;
+  try {
+    const ref = doc(getFirebaseFirestore(), "companies", companyId, "openings", shiftId);
+    const snap = await getDoc(ref);
+    if (snap.exists()) await updateDoc(ref, { endAt: 1 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function bookShiftRemote(
   companyId: string,
   employeeId: string,
@@ -1508,7 +1590,7 @@ type WatchParts = {
   availabilityLoaded: boolean;
   timeOffLoaded: boolean;
   emails: Map<string, string>;
-  assignments: { shiftId: string; employeeId: string }[];
+  assignments: AssignmentRecord[];
 };
 
 export function watchManagerWorkspace(
@@ -1648,12 +1730,7 @@ export function watchManagerWorkspace(
     onSnapshot(
       collection(db, "companies", companyId, "assignments"),
       (snap) => {
-        parts.assignments = snap.docs.flatMap((item) => {
-          const data = asRecord(item.data());
-          const shiftId = asString(data.shiftId);
-          const employeeId = asString(data.employeeId);
-          return shiftId && employeeId ? [{ shiftId, employeeId }] : [];
-        });
+        parts.assignments = snap.docs.flatMap((item) => assignmentFromDoc(item.data()));
         emit();
       },
       fail,
@@ -1791,12 +1868,7 @@ export function watchEmployeeWorkspace(
     onSnapshot(
       collection(db, "companies", companyId, "assignments"),
       (snap) => {
-        parts.assignments = snap.docs.flatMap((item) => {
-          const data = asRecord(item.data());
-          const shiftId = asString(data.shiftId);
-          const personId = asString(data.employeeId);
-          return shiftId && personId ? [{ shiftId, employeeId: personId }] : [];
-        });
+        parts.assignments = snap.docs.flatMap((item) => assignmentFromDoc(item.data()));
         emit();
       },
       fail,
