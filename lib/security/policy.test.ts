@@ -232,6 +232,8 @@ test("company writes cannot change ownership or embed privileged records", () =>
   assert.equal("hours" in payload, false);
   assert.equal("shifts" in payload, false);
   assert.equal(payload.joinCode, "ABCDE23456");
+  assert.equal("venueType" in payload, false);
+  assert.equal(privateCompanyPayload({ ...current, venueType: "cafe" }).venueType, "cafe");
 });
 
 test("employee views omit the join code, owner contact, and other people's hours", () => {

@@ -5,8 +5,11 @@ import { useRef, useState } from "react";
 import { useAuth } from "@/components/auth/auth-provider";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { templateDefaults } from "@/lib/company/defaults";
+import { VenuePicker } from "@/components/setup/venue-picker";
+import { defaultShiftTemplates, templateDefaults } from "@/lib/company/defaults";
 import { ownerIdFromAuth, persistNewCompanyWorkspace } from "@/lib/company/store";
+import { venueById, type Venue } from "@/lib/company/venues";
+import { cn } from "@/lib/utils";
 import {
   hasFieldErrors,
   validateCount,
@@ -24,6 +27,7 @@ type ShiftDraft = {
 };
 
 type FormState = {
+  venueType: string;
   companyName: string;
   managerName: string;
   email: string;
@@ -31,26 +35,25 @@ type FormState = {
 };
 
 const steps = [
+  { title: "What kind of place do you run?", hint: "We suggest the usual shifts for it. You can change them." },
   { title: "Your company", hint: "Who is using Zoreva." },
   { title: "Your usual shifts", hint: "Used as shortcuts when you plan a week." },
 ] as const;
 
-function draftFromIndex(index: number): ShiftDraft {
-  const preset = templateDefaults(index);
-  return {
-    name: preset.name,
-    startTime: preset.startTime,
-    endTime: preset.endTime,
-    slots: String(preset.slots),
-  };
+function venueDrafts(venue: Venue): ShiftDraft[] {
+  return venue.shifts.map((shift) => ({ ...shift, slots: String(shift.slots) }));
 }
 
-function resizeShifts(current: ShiftDraft[], count: number): ShiftDraft[] {
-  const next = current.slice(0, count);
-  while (next.length < count) {
-    next.push(draftFromIndex(next.length));
-  }
-  return next;
+/** Two shifts with the same times count as one, so this suggests times that are still free. */
+function anotherShift(current: ShiftDraft[]): ShiftDraft {
+  const free = defaultShiftTemplates.find(
+    (preset) =>
+      !current.some(
+        (shift) => shift.startTime === preset.startTime && shift.endTime === preset.endTime,
+      ),
+  );
+  const preset = free ?? templateDefaults(current.length);
+  return { ...preset, slots: String(preset.slots) };
 }
 
 export function CompanySetupForm() {
@@ -59,10 +62,11 @@ export function CompanySetupForm() {
   const [step, setStep] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [form, setForm] = useState<FormState>(() => ({
+    venueType: "",
     companyName: "",
     managerName: user?.displayName ?? "",
     email: user?.email ?? "",
-    shifts: [draftFromIndex(0), draftFromIndex(1)],
+    shifts: [],
   }));
   const [errors, setErrors] = useState<FieldErrors>({} as FieldErrors);
   const [formError, setFormError] = useState<string | null>(null);
@@ -73,6 +77,15 @@ export function CompanySetupForm() {
 
   function setField<K extends keyof FormState>(key: K, value: FormState[K]) {
     setForm((current) => ({ ...current, [key]: value }));
+  }
+
+  function chooseVenue(venue: Venue) {
+    setErrors({});
+    setForm((current) =>
+      current.venueType === venue.id
+        ? current
+        : { ...current, venueType: venue.id, shifts: venueDrafts(venue) },
+    );
   }
 
   function updateShift(index: number, patch: Partial<ShiftDraft>) {
@@ -86,6 +99,11 @@ export function CompanySetupForm() {
 
   function validateStep(index: number): FieldErrors {
     if (index === 0) {
+      return {
+        venueType: venueById(form.venueType) ? undefined : "Choose the one that fits best.",
+      };
+    }
+    if (index === 1) {
       return {
         companyName: validateRequired(form.companyName, "Company name"),
         managerName: validateRequired(managerName, "Manager name"),
@@ -123,7 +141,7 @@ export function CompanySetupForm() {
 
   async function handleSubmit() {
     if (submitLock.current) return;
-    const nextErrors = validateStep(1);
+    const nextErrors = validateStep(2);
     setErrors(nextErrors);
     setFormError(null);
     if (hasFieldErrors(nextErrors)) return;
@@ -137,6 +155,7 @@ export function CompanySetupForm() {
       await persistNewCompanyWorkspace(
         ownerId,
         {
+          venueType: form.venueType,
           companyName: form.companyName,
           managerName,
           email: user?.email || email,
@@ -161,7 +180,7 @@ export function CompanySetupForm() {
   }
 
   return (
-    <div>
+    <div className={cn("mx-auto", step > 0 && "max-w-md")}>
       <p className="text-sm font-medium text-muted">
         Step {step + 1} of {steps.length}
       </p>
@@ -170,6 +189,17 @@ export function CompanySetupForm() {
 
       <div className="mt-8 flex flex-col gap-4">
         {step === 0 ? (
+          <>
+            <VenuePicker value={form.venueType} onChange={chooseVenue} />
+            {errors.venueType ? (
+              <p role="alert" className="text-sm text-danger">
+                {errors.venueType}
+              </p>
+            ) : null}
+          </>
+        ) : null}
+
+        {step === 1 ? (
           <>
             <Input
               label="Company name"
@@ -199,7 +229,7 @@ export function CompanySetupForm() {
           </>
         ) : null}
 
-        {step === 1 ? (
+        {step === 2 ? (
           <div className="flex flex-col gap-5">
             {form.shifts.map((shift, index) => (
               <fieldset
@@ -292,7 +322,7 @@ export function CompanySetupForm() {
                 onClick={() =>
                   setForm((current) => ({
                     ...current,
-                    shifts: resizeShifts(current.shifts, current.shifts.length + 1),
+                    shifts: [...current.shifts, anotherShift(current.shifts)],
                   }))
                 }
               >
@@ -308,7 +338,7 @@ export function CompanySetupForm() {
           </p>
         ) : null}
 
-        <div className="flex gap-2 pt-2">
+        <div className={cn("flex gap-2 pt-2", step === 0 && "sm:mx-auto sm:w-full sm:max-w-md")}>
           {step > 0 ? (
             <Button
               type="button"

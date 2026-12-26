@@ -14,7 +14,7 @@ export default function SetupLayout({
     <RequireAuth allowedRole="ADMIN">
       <div className="flex min-h-full flex-1 flex-col items-center justify-start px-4 py-10 sm:justify-center sm:px-6 sm:py-12">
         <Wordmark />
-        <div className="mt-8 w-full max-w-md sm:mt-10">
+        <div className="mt-8 w-full max-w-3xl sm:mt-10">
           {children}
           <DeleteAccount />
         </div>

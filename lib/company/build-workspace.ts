@@ -41,5 +41,6 @@ export function buildCompanyWorkspace(
     hours: [],
     setupCompletedAt: now,
     timezone: detectedTimeZone(),
+    venueType: input.venueType,
   });
 }

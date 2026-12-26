@@ -47,6 +47,8 @@ export type Company = {
   setupCompletedAt: string;
   /** IANA zone used to turn a wall-clock end into `endAt`. Missing means UTC. */
   timezone?: string;
+  /** What kind of place this is, an id from lib/company/venues. Missing for older companies. */
+  venueType?: string;
 };
 
 export type CompanyMembership = {
@@ -57,6 +59,7 @@ export type CompanyMembership = {
 };
 
 export type CompanySetupInput = {
+  venueType: string;
   companyName: string;
   managerName: string;
   email: string;

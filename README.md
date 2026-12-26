@@ -36,9 +36,9 @@ Shift teams often know who is supposed to work, but not who has actually committ
 
 ### Managers
 
-- Complete a guided company setup (name, team size, named shift templates)
+- Complete a guided company setup (kind of venue, name, and shifts suggested for that venue)
 - Get an isolated workspace per manager account
-- Create, edit, and remove upcoming shifts (with presets for common factory windows)
+- Create, edit, and remove upcoming shifts (with presets for the venue)
 - See who selected vs who confirmed
 - See the hours employees entered
 - Look at past shifts and the hours recorded for them

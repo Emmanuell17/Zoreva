@@ -267,6 +267,7 @@ export function privateCompanyPayload(company: Company): Record<string, unknown>
     joinCode: company.joinCode.toUpperCase().replace(/[^A-Z0-9]/g, ""),
     joinCodeExpiresAt: expiresAt,
     ...(company.timezone ? { timezone: company.timezone } : {}),
+    ...(company.venueType ? { venueType: company.venueType } : {}),
   };
 }
 

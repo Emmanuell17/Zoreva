@@ -401,6 +401,14 @@ test("a new owner can create only their own company", async () => {
   await assertSucceeds(created.commit());
 });
 
+test("a company can say what kind of venue it is", async () => {
+  const owner = testEnv.authenticatedContext("owner1").firestore();
+  const company = doc(owner, "companies/co1");
+  await assertSucceeds(updateDoc(company, { venueType: "food-truck" }));
+  await assertFails(updateDoc(company, { venueType: "<b>Bar</b>" }));
+  await assertFails(updateDoc(company, { venueType: 4 }));
+});
+
 test("shift booking rules keep the last seat, block duplicates, and require a matched cancel", async () => {
   const employee = testEnv.authenticatedContext("emp1", { email: "sam@cafe.test" }).firestore();
   await assertFails(getDoc(doc(employee, "companies/co2/openings/shift1")));

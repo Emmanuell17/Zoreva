@@ -470,6 +470,7 @@ function companyFromParts(input: {
     timeOff: input.timeOff ?? [],
     setupCompletedAt: asString(profile.setupCompletedAt, new Date().toISOString()),
     ...(asString(profile.timezone) ? { timezone: asString(profile.timezone) } : {}),
+    ...(asString(profile.venueType) ? { venueType: asString(profile.venueType) } : {}),
   };
 }
 

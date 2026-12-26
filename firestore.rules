@@ -297,6 +297,7 @@ service cloud.firestore {
           'joinCode',
           'joinCodeExpiresAt',
           'timezone',
+          'venueType',
           'closingAt'
         ])
         && (
@@ -307,6 +308,10 @@ service cloud.firestore {
             && data.timezone.size() < 64
             && data.timezone.matches('^[A-Za-z0-9_+\\-/]+$')
           )
+        )
+        && (
+          !data.keys().hasAny(['venueType'])
+          || (data.venueType is string && data.venueType.matches('^[a-z-]{1,30}$'))
         )
         && (
           !data.keys().hasAny(['closingAt'])
