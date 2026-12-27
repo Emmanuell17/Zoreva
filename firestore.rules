@@ -97,8 +97,10 @@ service cloud.firestore {
 
     function validOpening(data) {
       return data.keys().hasOnly([
-          'slots', 'taken', 'date', 'startTime', 'endTime', 'endAt', 'heldSignupId', 'startMin', 'endMin', 'timeZone'
+          'slots', 'taken', 'date', 'startTime', 'endTime', 'endAt', 'heldSignupId', 'startMin', 'endMin', 'timeZone', 'area'
         ])
+        && data.get('area', '') is string
+        && data.get('area', '').size() <= 40
         && (
           !data.keys().hasAny(['startMin', 'endMin'])
           || (
@@ -135,6 +137,15 @@ service cloud.firestore {
         && data.endAt > 0
         && data.heldSignupId is string
         && data.heldSignupId.size() < 400;
+    }
+
+    // People without areas can work anywhere, and a shift without an area is open to everyone.
+    function worksInArea(companyId, employeeId, shiftId) {
+      let area = get(openingPath(companyId, shiftId)).data.get('area', '');
+      return area == ''
+        || !exists(rosterPath(companyId, employeeId))
+        || get(rosterPath(companyId, employeeId)).data.get('areas', []).size() == 0
+        || area in get(rosterPath(companyId, employeeId)).data.areas;
     }
 
     function claimsSeat(companyId, shiftId) {
@@ -403,12 +414,17 @@ service cloud.firestore {
         allow delete: if closing(companyId);
       }
 
+      function validAreas(data) {
+        return data.get('areas', []) is list && data.get('areas', []).size() <= 20;
+      }
+
       match /roster/{employeeId} {
         allow read: if isMember(companyId);
 
         allow create: if request.resource.data.keys().hasOnly([
-            'id', 'name', 'role', 'companyId', 'createdAt'
+            'id', 'name', 'role', 'companyId', 'createdAt', 'areas'
           ])
+          && validAreas(request.resource.data)
           && request.resource.data.id == employeeId
           && request.resource.data.companyId == companyId
           && request.resource.data.role == 'EMPLOYEE'
@@ -425,6 +441,7 @@ service cloud.firestore {
               isEmployee(companyId)
               && employeeId == companyId + '_' + request.auth.uid
               && memberData().employeeId == employeeId
+              && !request.resource.data.keys().hasAny(['areas'])
             )
           );
 
@@ -436,8 +453,9 @@ service cloud.firestore {
               && request.resource.data.id == resource.data.id
               && request.resource.data.companyId == resource.data.companyId
               && request.resource.data.keys().hasOnly([
-                'id', 'name', 'role', 'companyId', 'createdAt', 'leftAt'
+                'id', 'name', 'role', 'companyId', 'createdAt', 'leftAt', 'areas'
               ])
+              && validAreas(request.resource.data)
               && (
                 !resource.data.keys().hasAny(['leftAt'])
                 || request.resource.data.get('leftAt', '') == resource.data.leftAt
@@ -671,6 +689,7 @@ service cloud.firestore {
           && get(openingPath(companyId, request.resource.data.shiftId)).data.endAt > request.time.toMillis()
           && getAfter(openingPath(companyId, request.resource.data.shiftId)).data.taken == get(openingPath(companyId, request.resource.data.shiftId)).data.taken + 1
           && getAfter(openingPath(companyId, request.resource.data.shiftId)).data.heldSignupId == signupId
+          && worksInArea(companyId, request.resource.data.employeeId, request.resource.data.shiftId)
           && existsAfter(claimPath(companyId, request.resource.data.employeeId));
 
         allow update: if isEmployee(companyId)

@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { InviteTeam } from "@/components/admin/invite-team";
+import { PersonAreas } from "@/components/admin/person-areas";
 import { RemoveEmployee } from "@/components/admin/remove-employee";
 import { PageHeader } from "@/components/layout/page-header";
 import { Badge } from "@/components/ui/badge";
@@ -19,6 +20,7 @@ import {
 import { useCompany } from "@/hooks/use-company";
 import { useInitialLoading } from "@/hooks/use-initial-loading";
 import { isJoinedMember } from "@/lib/company/membership";
+import { knownAreas, personAreaNames } from "@/lib/shifts/areas";
 import { formatDate } from "@/lib/utils";
 
 export function AdminTeamPanel() {
@@ -28,6 +30,9 @@ export function AdminTeamPanel() {
   const [removingId, setRemovingId] = useState<string | null>(null);
 
   const everyone = company?.employees ?? [];
+  const [areasId, setAreasId] = useState<string | null>(null);
+  const known = knownAreas(company);
+  const editing = everyone.find((person) => person.id === areasId);
   const removing = everyone.find((person) => person.id === removingId);
   const joined = everyone.filter((employee) => isJoinedMember(employee, company?.id ?? "")).length;
   const members = everyone
@@ -72,6 +77,16 @@ export function AdminTeamPanel() {
                     Remove
                   </Button>
                 </div>
+                {member.leftAt ? null : (
+                  <div className="flex items-center justify-between gap-3">
+                    <p className="min-w-0 text-sm text-soft">
+                      {personAreaNames(member, known) ?? "Any area"}
+                    </p>
+                    <Button size="sm" variant="ghost" onClick={() => setAreasId(member.id)}>
+                      Set areas
+                    </Button>
+                  </div>
+                )}
                 {member.email ? (
                   <p className="mt-0.5 truncate text-sm text-muted">{member.email}</p>
                 ) : null}
@@ -89,6 +104,7 @@ export function AdminTeamPanel() {
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
                   <TableHead>Name</TableHead>
+                  <TableHead>Areas</TableHead>
                   <TableHead>Email</TableHead>
                   <TableHead>Joined</TableHead>
                   <TableHead>
@@ -107,9 +123,18 @@ export function AdminTeamPanel() {
                         </Badge>
                       ) : null}
                     </TableCell>
+                    <TableCell>
+                      {member.leftAt ? "—" : (personAreaNames(member, known) ?? "Any area")}
+                    </TableCell>
                     <TableCell>{member.email || "—"}</TableCell>
                     <TableCell>{formatDate(member.createdAt)}</TableCell>
-                    <TableCell className="text-right">
+                    <TableCell className="text-right whitespace-nowrap">
+                      {member.leftAt ? null : (
+                        <Button size="sm" variant="ghost" onClick={() => setAreasId(member.id)}>
+                          Set areas
+                          <span className="sr-only"> for {member.name}</span>
+                        </Button>
+                      )}
                       <Button size="sm" variant="ghost" onClick={() => setRemovingId(member.id)}>
                         Remove
                         <span className="sr-only"> {member.name}</span>
@@ -123,6 +148,7 @@ export function AdminTeamPanel() {
         </>
       )}
 
+      {editing ? <PersonAreas person={editing} onClose={() => setAreasId(null)} /> : null}
       {removing ? (
         <RemoveEmployee person={removing} onClose={() => setRemovingId(null)} />
       ) : null}

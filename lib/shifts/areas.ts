@@ -1,7 +1,8 @@
 import { OTHER_VENUE, venueById } from "@/lib/company/venues";
-import type { Company } from "@/types";
+import type { Company, User } from "@/types";
 
 export const MAX_AREA_LENGTH = 40;
+export const MAX_PERSON_AREAS = 20;
 
 /** "Kitchen" and " kitchen " are the same place. */
 export function areaKey(area: string | null | undefined): string {
@@ -41,4 +42,24 @@ export function cleanArea(area: string | null | undefined, known: string[]): str
 /** How a shift is named on screen, for example "Kitchen · Dinner". */
 export function shiftName(shift: { area?: string | null; label?: string | null }): string | null {
   return uniqueAreas([shift.area, shift.label]).join(" · ") || null;
+}
+
+/** The spelling to show for a saved area key. */
+export function areaLabel(key: string, known: string[]): string {
+  return known.find((area) => areaKey(area) === key) ?? key.charAt(0).toUpperCase() + key.slice(1);
+}
+
+/** The areas someone picks shifts in, or null when they can work anywhere. */
+export function personAreaNames(person: Pick<User, "areas"> | undefined, known: string[]): string | null {
+  if (!person?.areas?.length) return null;
+  return person.areas.map((key) => areaLabel(key, known)).join(", ");
+}
+
+/** People without areas can work anywhere, and a shift without an area is open to everyone. */
+export function worksInArea(
+  person: Pick<User, "areas"> | undefined,
+  shift: { area?: string | null },
+): boolean {
+  const key = areaKey(shift.area);
+  return !key || !person?.areas?.length || person.areas.includes(key);
 }

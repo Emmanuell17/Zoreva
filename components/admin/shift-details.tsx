@@ -5,11 +5,12 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Modal } from "@/components/ui/modal";
 import { Notice } from "@/components/ui/notice";
+import { useCompany } from "@/hooks/use-company";
 import { isJoinedMember } from "@/lib/company/membership";
 import { coverageForShift, formatShiftDay, hasConfirmed, peopleOnShift } from "@/lib/rota/week";
 import { getEmployeeName } from "@/lib/services";
 import { assignEmployee, takeOffShift } from "@/lib/services/schedule";
-import { shiftName } from "@/lib/shifts/areas";
+import { knownAreas, personAreaNames, shiftName, worksInArea } from "@/lib/shifts/areas";
 import { formatTimeRange } from "@/lib/utils";
 import type { Shift, ShiftSignup, User } from "@/types";
 
@@ -40,12 +41,16 @@ export function ShiftDetails({
   const [error, setError] = useState<string | null>(null);
   const [warning, setWarning] = useState<Warning | null>(null);
   const lock = useRef(false);
+  const known = knownAreas(useCompany());
 
   const coverage = coverageForShift(shift, signups);
   const onShift = peopleOnShift(shift, signups);
   const others = employees
     .filter((employee) => isJoinedMember(employee, companyId) && !onShift.includes(employee.id))
-    .sort((a, b) => a.name.localeCompare(b.name));
+    .sort(
+      (a, b) =>
+        Number(worksInArea(b, shift)) - Number(worksInArea(a, shift)) || a.name.localeCompare(b.name),
+    );
   const isDraft = shift.status === "draft";
 
   async function run(employeeId: string, work: () => Promise<void>) {
@@ -143,7 +148,14 @@ export function ShiftDetails({
               <ul className="max-h-64 divide-y divide-border overflow-y-auto">
                 {others.map((employee) => (
                   <li key={employee.id} className="flex min-h-12 items-center justify-between gap-3">
-                    <span className="min-w-0 truncate font-medium">{employee.name}</span>
+                    <span className="min-w-0">
+                      <span className="block truncate font-medium">{employee.name}</span>
+                      {worksInArea(employee, shift) ? null : (
+                        <span className="block truncate text-sm text-muted">
+                          Works in {personAreaNames(employee, known)}
+                        </span>
+                      )}
+                    </span>
                     <Button
                       size="sm"
                       variant="secondary"

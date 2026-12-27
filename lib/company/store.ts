@@ -22,6 +22,7 @@ import {
   removeEmployeeRemote,
   syncEmployeeActivityRemote,
   updatePublishedScheduleRemote,
+  updateRosterAreasRemote,
   updateRosterNameRemote,
   watchEmployeeWorkspace,
   watchManagerWorkspace,
@@ -44,6 +45,7 @@ import {
   withSecureJoinCode,
 } from "@/lib/company/persistence";
 import { normalizeJoinCode } from "@/lib/company/join-code";
+import { areaKey, MAX_PERSON_AREAS, uniqueAreas } from "@/lib/shifts/areas";
 import { canUseFirestore } from "@/lib/firebase/firestore";
 import { JOIN_CODE_TTL_MS, redactCompanyForMember } from "@/lib/security/policy";
 import {
@@ -509,6 +511,41 @@ export async function updateOwnName(
     notify();
   }
   return { ok: true, name: trimmed };
+}
+
+/** Sets the areas someone can pick shifts in. An empty list means any area. */
+export async function updatePersonAreas(
+  employeeId: string,
+  areas: string[],
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const company = activeCompany;
+  if (!company?.employees.some((employee) => employee.id === employeeId)) {
+    return { ok: false, reason: "This person is no longer on your team." };
+  }
+  const next = uniqueAreas(areas).map(areaKey);
+  if (next.length > MAX_PERSON_AREAS) {
+    return { ok: false, reason: `Choose up to ${MAX_PERSON_AREAS} areas.` };
+  }
+  if (canUseFirestore()) {
+    if (session?.role !== "ADMIN" || session.companyId !== company.id) {
+      return { ok: false, reason: "Only the manager can change where people work." };
+    }
+    try {
+      await updateRosterAreasRemote(company.id, employeeId, next);
+    } catch {
+      return { ok: false, reason: "Could not save the areas. Check your connection and try again." };
+    }
+  }
+  if (activeCompany?.id === company.id) {
+    activeCompany = saveCompanyLocal({
+      ...activeCompany,
+      employees: activeCompany.employees.map((employee) =>
+        employee.id === employeeId ? { ...employee, areas: next } : employee,
+      ),
+    });
+    notify();
+  }
+  return { ok: true };
 }
 
 export function registerScheduleBridge(bridge: ScheduleBridge) {

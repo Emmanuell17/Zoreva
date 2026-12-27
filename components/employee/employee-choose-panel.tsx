@@ -14,9 +14,9 @@ import { useSchedule } from "@/hooks/use-schedule";
 import { assignmentConflicts } from "@/lib/availability/conflicts";
 import { useShiftCommand } from "@/hooks/use-shift-command";
 import { groupByDay } from "@/lib/group-by-day";
-import { coverageForShift, hasConfirmed, isPublishedShift } from "@/lib/rota/week";
+import { coverageForShift, hasConfirmed, isPublishedShift, peopleOnShift } from "@/lib/rota/week";
 import { confirmShift, selectShift } from "@/lib/services/schedule";
-import { shiftName } from "@/lib/shifts/areas";
+import { knownAreas, personAreaNames, shiftName, worksInArea } from "@/lib/shifts/areas";
 import { employeeHasOverlap, isUpcomingShift } from "@/lib/shift-utils";
 
 export function EmployeeChoosePanel() {
@@ -28,8 +28,14 @@ export function EmployeeChoosePanel() {
   const { shifts, signups } = useSchedule();
   const { pending, error, success, canRetry, run, retry } = useShiftCommand();
 
+  const me = company?.employees.find((employee) => employee.id === employeeId);
+  const myAreas = personAreaNames(me, knownAreas(company));
+
   const openShifts = shifts.filter(
-    (shift) => isPublishedShift(shift) && isUpcomingShift(shift, now, timeZone),
+    (shift) =>
+      isPublishedShift(shift) &&
+      isUpcomingShift(shift, now, timeZone) &&
+      (worksInArea(me, shift) || peopleOnShift(shift, signups).includes(employeeId)),
   );
   const grouped = groupByDay(openShifts);
 
@@ -58,7 +64,11 @@ export function EmployeeChoosePanel() {
     <div>
       <PageHeader
         title="Open shifts"
-        description="Choose a shift you can work, then confirm you are coming."
+        description={
+          myAreas
+            ? `You can pick shifts in ${myAreas}. Ask your manager if you work somewhere else too.`
+            : "Choose a shift you can work, then confirm you are coming."
+        }
       />
 
       <ShiftActionNotice

@@ -16,6 +16,8 @@ export type User = {
   createdAt: string | Date;
   /** Set when the person left. Their name stays so sent hours can still be paid. */
   leftAt?: string | null;
+  /** Area keys (see areaKey) this person can pick shifts in. Missing or empty means any area. */
+  areas?: string[];
 };
 
 export type ShiftTemplate = {

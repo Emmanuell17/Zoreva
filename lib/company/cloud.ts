@@ -1,6 +1,7 @@
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -195,6 +196,9 @@ function userFromRoster(data: Record<string, unknown>, email = ""): User {
     companyId: asString(data.companyId),
     createdAt: asString(data.createdAt, new Date().toISOString()),
     ...(asString(data.leftAt) ? { leftAt: asString(data.leftAt) } : {}),
+    ...(Array.isArray(data.areas)
+      ? { areas: data.areas.filter((area): area is string => typeof area === "string") }
+      : {}),
   };
 }
 
@@ -955,13 +959,19 @@ export async function joinCompanyRemote(input: {
     code,
     createdAt: Date.now(),
   });
-  batch.set(doc(db, "companies", companyId, "roster", employeeId), {
-    id: employeeId,
-    name: input.name.trim().slice(0, 80) || "Employee",
-    role: "EMPLOYEE",
-    companyId,
-    createdAt: new Date().toISOString(),
-  });
+  // Merging keeps the areas the manager set for someone who left and joins again.
+  batch.set(
+    doc(db, "companies", companyId, "roster", employeeId),
+    {
+      id: employeeId,
+      name: input.name.trim().slice(0, 80) || "Employee",
+      role: "EMPLOYEE",
+      companyId,
+      createdAt: new Date().toISOString(),
+      leftAt: deleteField(),
+    },
+    { merge: true },
+  );
   try {
     await batch.commit();
   } catch (error) {
@@ -1149,6 +1159,17 @@ export async function updateRosterNameRemote(
   });
 }
 
+export async function updateRosterAreasRemote(
+  companyId: string,
+  employeeId: string,
+  areas: string[],
+): Promise<void> {
+  if (!canUseFirestore()) return;
+  await updateDoc(doc(getFirebaseFirestore(), "companies", companyId, "roster", employeeId), {
+    areas,
+  });
+}
+
 function remoteBookingError(error: unknown): { ok: false; reason: string } {
   const code =
     typeof error === "object" && error !== null && "code" in error
@@ -1213,6 +1234,7 @@ export async function syncShiftOpeningsRemote(
           current.endTime === opening.endTime;
         transaction.update(ref, {
           slots: opening.slots,
+          area: opening.area ?? "",
           date: opening.date,
           startTime: opening.startTime,
           endTime: opening.endTime,

@@ -11,6 +11,7 @@ import { civilInterval } from "@/lib/time/interval";
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -965,7 +966,7 @@ test("booking, cancelling and assigning still work for someone who already holds
   };
   const opening = (index: number, taken: number) => {
     const { date, startTime, endTime, startMin, endMin } = booking(index);
-    return { date, startTime, endTime, startMin, endMin, slots: 2, taken, endAt: LATER, heldSignupId: "" };
+    return { date, startTime, endTime, startMin, endMin, slots: 2, taken, endAt: LATER, heldSignupId: "", timeZone: "Europe/Dublin", area: "kitchen" };
   };
   const held = Array.from({ length: 10 }, (_, index) => booking(index));
   await testEnv.withSecurityRulesDisabled(async (context) => {
@@ -979,6 +980,10 @@ test("booking, cancelling and assigning still work for someone who already holds
         selectedSignup("co1_emp1", item.shiftId),
       );
     }
+    // The longest list of areas, with the matching one last, is the most work for the rules.
+    await updateDoc(doc(db, "companies/co1/roster/co1_emp1"), {
+      areas: [...Array.from({ length: 19 }, (_, index) => `area ${index}`), "kitchen"],
+    });
     await setDoc(doc(db, "companies/co1/claims/co1_emp1"), { employeeId: "co1_emp1", bookings: held });
   });
 
@@ -1003,12 +1008,21 @@ test("booking, cancelling and assigning still work for someone who already holds
   release.delete(doc(manager, "companies/co1/assignments/co1_emp1~held11"));
   await assertSucceeds(release.commit());
 
+  const last = writeBatch(employee);
+  last.update(doc(employee, "companies/co1/openings/held11"), { taken: 1, heldSignupId: "co1_emp1~held11" });
+  last.set(doc(employee, "companies/co1/signups/co1_emp1~held11"), selectedSignup("co1_emp1", "held11"));
+  last.set(doc(employee, "companies/co1/claims/co1_emp1"), {
+    employeeId: "co1_emp1",
+    bookings: [...held, booking(10), booking(11)],
+  });
+  await assertSucceeds(last.commit());
+
   const cancel = writeBatch(employee);
   cancel.update(doc(employee, "companies/co1/openings/held7"), { taken: 0, heldSignupId: "co1_emp1~held7" });
   cancel.delete(doc(employee, "companies/co1/signups/co1_emp1~held7"));
   cancel.set(doc(employee, "companies/co1/claims/co1_emp1"), {
     employeeId: "co1_emp1",
-    bookings: [...held.filter((item) => item.shiftId !== "held7"), booking(10)],
+    bookings: [...held.filter((item) => item.shiftId !== "held7"), booking(10), booking(11)],
   });
   await assertSucceeds(cancel.commit());
 });
@@ -1265,4 +1279,73 @@ test("employees fix hours until the manager approves, and corrections keep what 
   await assertFails(updateDoc(doc(employee, own), { endTime: "19:00" }));
   await assertFails(updateDoc(doc(manager, own), { ...approval, sentStartTime: "09:30" }));
   await assertSucceeds(updateDoc(doc(manager, own), { ...approval, endTime: "17:30" }));
+});
+
+test("people can only book shifts in the areas their manager set", async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    for (const [id, area] of [["cook", "kitchen"], ["serve", "floor"], ["any", ""]]) {
+      await setDoc(doc(db, `companies/co1/openings/${id}`), { ...openingData(), area });
+    }
+  });
+  const employee = testEnv.authenticatedContext("emp1").firestore();
+  const manager = testEnv.authenticatedContext("owner1").firestore();
+  const own = "companies/co1/roster/co1_emp1";
+  const book = (shiftId: string) => {
+    const batch = writeBatch(employee);
+    const signupId = `co1_emp1~${shiftId}`;
+    batch.update(doc(employee, `companies/co1/openings/${shiftId}`), { taken: 1, heldSignupId: signupId });
+    batch.set(doc(employee, `companies/co1/signups/${signupId}`), selectedSignup("co1_emp1", shiftId));
+    batch.set(doc(employee, "companies/co1/claims/co1_emp1"), claimData("co1_emp1", [{ shiftId }]));
+    return batch.commit();
+  };
+  const cancelAll = () =>
+    testEnv.withSecurityRulesDisabled(async (context) => {
+      await deleteDoc(doc(context.firestore(), "companies/co1/claims/co1_emp1"));
+    });
+
+  await assertFails(updateDoc(doc(employee, own), { areas: ["floor"] }));
+  await assertFails(updateDoc(doc(manager, own), { areas: "kitchen" }));
+  await assertSucceeds(updateDoc(doc(manager, own), { areas: ["kitchen"] }));
+  await assertFails(updateDoc(doc(employee, own), { areas: deleteField() }));
+  await assertFails(updateDoc(doc(employee, "companies/co1/openings/serve"), { area: "kitchen" }));
+
+  await assertFails(book("serve"));
+  await assertSucceeds(book("cook"));
+  await cancelAll();
+  await assertSucceeds(book("any"));
+  await cancelAll();
+  await assertSucceeds(updateDoc(doc(manager, own), { areas: [] }));
+  await assertSucceeds(book("serve"));
+});
+
+test("joining again keeps the areas the manager set", async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await deleteDoc(doc(db, "memberships/emp1"));
+    await updateDoc(doc(db, "companies/co1/roster/co1_emp1"), {
+      areas: ["kitchen"],
+      leftAt: "2026-10-28T00:00:00.000Z",
+    });
+  });
+  const db = testEnv.authenticatedContext("emp1").firestore();
+  const rejoin = (merge: boolean) => {
+    const batch = writeBatch(db);
+    batch.set(doc(db, "memberships/emp1"), {
+      userId: "emp1", companyId: "co1", employeeId: "co1_emp1", role: "EMPLOYEE",
+    });
+    batch.set(doc(db, "joinReceipts/emp1"), { companyId: "co1", code: "ABCDE23456", createdAt: Date.now() });
+    const person = {
+      id: "co1_emp1", name: "Sam", role: "EMPLOYEE", companyId: "co1", createdAt: "2026-10-29T00:00:00.000Z",
+    };
+    const roster = doc(db, "companies/co1/roster/co1_emp1");
+    if (merge) batch.set(roster, { ...person, leftAt: deleteField() }, { merge: true });
+    else batch.set(roster, person);
+    return batch.commit();
+  };
+  await assertFails(rejoin(false));
+  await assertSucceeds(rejoin(true));
+  const saved = (await getDoc(doc(db, "companies/co1/roster/co1_emp1"))).data();
+  assert.deepEqual(saved?.areas, ["kitchen"]);
+  assert.equal(saved?.leftAt, undefined);
 });

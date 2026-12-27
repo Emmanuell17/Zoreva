@@ -1,6 +1,7 @@
 import { resolveAvailabilityRules, type AvailabilityRules } from "@/lib/availability/rules";
 import { assignmentBlockReason } from "@/lib/rota/week";
 import { calendarDayKey } from "@/lib/shift-utils";
+import { worksInArea } from "@/lib/shifts/areas";
 import {
   civilInterval,
   intervalContains,
@@ -9,10 +10,10 @@ import {
   wholeDaysInterval,
   type CivilInterval,
 } from "@/lib/time/interval";
-import type { AvailabilityWindow, Shift, ShiftSignup, TimeOffRequest } from "@/types";
+import type { AvailabilityWindow, Shift, ShiftSignup, TimeOffRequest, User } from "@/types";
 
 export type ScheduleConflict = {
-  code: "overlap" | "time-off" | "pending-time-off" | "unavailable" | "outside-availability";
+  code: "area" | "overlap" | "time-off" | "pending-time-off" | "unavailable" | "outside-availability";
   level: "block" | "warn";
   reason: string;
 };
@@ -100,6 +101,8 @@ function unavailableOverlaps(
 export function assignmentConflicts(input: {
   employeeId: string;
   employeeName?: string;
+  /** Pass the person to warn when the shift is outside the areas they work in. */
+  person?: Pick<User, "areas">;
   shift: Shift;
   shifts: Shift[];
   signups: ShiftSignup[];
@@ -120,6 +123,10 @@ export function assignmentConflicts(input: {
 
   const overlap = assignmentBlockReason(input.employeeId, input.shift, input.shifts, input.signups);
   if (overlap) push(rules.overlappingShift, { code: "overlap", reason: overlap });
+
+  if (!worksInArea(input.person, input.shift)) {
+    push("warn", { code: "area", reason: `${name} does not usually work in ${input.shift.area}.` });
+  }
 
   const span = shiftSpan(input.shift);
   if (!span) {

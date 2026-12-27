@@ -18,7 +18,7 @@ import { useShiftCommand } from "@/hooks/use-shift-command";
 import { coverageForShift, isPublishedShift, shiftsForEmployee } from "@/lib/rota/week";
 import { confirmShift, submitHours } from "@/lib/services/schedule";
 import { hoursForSignup, isPastShift, isUpcomingShift } from "@/lib/shift-utils";
-import { shiftName } from "@/lib/shifts/areas";
+import { shiftName, worksInArea } from "@/lib/shifts/areas";
 import { formatDayLabel } from "@/lib/utils";
 import type { Shift } from "@/types";
 
@@ -44,11 +44,13 @@ export function EmployeeDashboard() {
       isPastShift(shift, now, timeZone) && !hoursForSignup(hours, shift.id, employeeId),
   );
   const mineIds = new Set(mine.map(({ shift }) => shift.id));
+  const me = company?.employees.find((employee) => employee.id === employeeId);
   const openCount = shifts.filter(
     (shift) =>
       isPublishedShift(shift) &&
       isUpcomingShift(shift, now, timeZone) &&
       !mineIds.has(shift.id) &&
+      worksInArea(me, shift) &&
       coverageForShift(shift, signups).open > 0,
   ).length;
 

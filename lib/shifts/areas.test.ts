@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { cleanArea, knownAreas, shiftName } from "@/lib/shifts/areas";
+import { assignmentConflicts } from "@/lib/availability/conflicts";
+import { openingFromShift, openingWrite } from "@/lib/shifts/booking";
+import { cleanArea, knownAreas, personAreaNames, shiftName, worksInArea } from "@/lib/shifts/areas";
 import { duplicateWeek } from "@/lib/rota/week";
 import { isSameShiftSlot, isSameShiftTime } from "@/lib/shift-utils";
 import type { Shift } from "@/types";
@@ -39,4 +41,30 @@ test("a shift is named by area and label without repeating itself", () => {
   assert.equal(shiftName({ area: "Kitchen", label: "Dinner" }), "Kitchen · Dinner");
   assert.equal(shiftName({ area: "Bar", label: "bar" }), "Bar");
   assert.equal(shiftName({ label: null }), null);
+});
+
+test("people pick shifts in their own areas, and anywhere when none are set", () => {
+  const cook = { areas: ["kitchen"] };
+  assert.equal(worksInArea(cook, { area: "Kitchen" }), true);
+  assert.equal(worksInArea(cook, { area: "Floor" }), false);
+  assert.equal(worksInArea(cook, { area: null }), true);
+  assert.equal(worksInArea({ areas: [] }, { area: "Floor" }), true);
+  assert.equal(worksInArea(undefined, { area: "Floor" }), true);
+  assert.equal(personAreaNames({ areas: ["kitchen", "roof bar"] }, ["Kitchen"]), "Kitchen, Roof bar");
+  assert.equal(personAreaNames({ areas: [] }, []), null);
+});
+
+test("a manager is warned, not stopped, when placing someone outside their areas", () => {
+  const shift: Shift = { ...dinner, id: "s", slots: 2, area: "Floor" };
+  const check = (areas: string[]) =>
+    assignmentConflicts({ employeeId: "sam", person: { areas }, shift, shifts: [shift], signups: [] });
+  assert.deepEqual(check(["kitchen"]).warnings.map((item) => item.code), ["area"]);
+  assert.deepEqual(check(["kitchen"]).blockers, []);
+  assert.deepEqual(check(["floor"]).warnings, []);
+});
+
+test("the bookable record carries the area in the form the rules compare", () => {
+  const shift = { ...dinner, id: "s", slots: 2 };
+  assert.equal(openingWrite(openingFromShift({ ...shift, area: " Roof  Bar " }, 0)).area, "roof bar");
+  assert.equal("area" in openingWrite(openingFromShift(shift, 0)), false);
 });

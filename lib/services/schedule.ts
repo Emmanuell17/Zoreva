@@ -53,7 +53,7 @@ import {
   signupsForShift,
   sortShifts,
 } from "@/lib/shift-utils";
-import { cleanArea, knownAreas } from "@/lib/shifts/areas";
+import { cleanArea, knownAreas, worksInArea } from "@/lib/shifts/areas";
 import { shiftsOverlap } from "@/lib/time/interval";
 import { DEFAULT_BUSINESS_TIMEZONE } from "@/lib/time/zoned";
 import { uniqueId } from "@/lib/unique-id";
@@ -523,6 +523,7 @@ export function assignEmployee(
   const conflicts = assignmentConflicts({
     employeeId,
     employeeName: getEmployeeName(employeeId),
+    person: company?.employees.find((employee) => employee.id === employeeId),
     shift,
     shifts,
     signups,
@@ -743,6 +744,10 @@ export async function selectShift(
   }
   if (listed) {
     const company = getActiveCompany();
+    const person = company?.employees.find((employee) => employee.id === employeeId);
+    if (!getSignupForShift(shiftId, employeeId) && !worksInArea(person, listed)) {
+      return { ok: false, reason: `This shift is for people who work in ${listed.area}. Ask your manager.` };
+    }
     const conflicts = assignmentConflicts({
       employeeId,
       shift: listed,
