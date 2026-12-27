@@ -24,6 +24,7 @@ import { timesBeforeCorrection } from "@/lib/hours/review";
 import { getEmployeeName } from "@/lib/services";
 import { approveHours } from "@/lib/services/schedule";
 import { calendarDayKey, formatHourCount, hoursBetween } from "@/lib/shift-utils";
+import { shiftName } from "@/lib/shifts/areas";
 import { formatDayLabel, formatTimeRange } from "@/lib/utils";
 import type { HoursEntry, Shift } from "@/types";
 
@@ -96,6 +97,7 @@ export function AdminHoursPanel() {
         name: getEmployeeName(entry.employeeId),
         email: company?.employees.find((person) => person.id === entry.employeeId)?.email ?? "",
         date: calendarDayKey(shift.date),
+        area: shift.area ?? "",
         plannedStart: shift.startTime,
         plannedEnd: shift.endTime,
         workedStart: entry.startTime,
@@ -164,7 +166,7 @@ export function AdminHoursPanel() {
                     <HoursBadge entry={entry} />
                   </div>
                   <p className="mt-0.5 text-xs text-muted">
-                    {formatDayLabel(shift.date)} · {shift.label ?? "Shift"}
+                    {formatDayLabel(shift.date)} · {shiftName(shift) ?? "Shift"}
                   </p>
                   <p className="mt-2 text-xs text-muted">
                     Scheduled {scheduled} · Worked {worked}
@@ -209,7 +211,12 @@ export function AdminHoursPanel() {
                           </p>
                         ) : null}
                       </TableCell>
-                      <TableCell>{formatDayLabel(shift.date)}</TableCell>
+                      <TableCell>
+                        {formatDayLabel(shift.date)}
+                        {shiftName(shift) ? (
+                          <p className="mt-1 text-xs text-muted">{shiftName(shift)}</p>
+                        ) : null}
+                      </TableCell>
                       <TableCell>
                         {formatTimeRange(shift.startTime, shift.endTime)}
                       </TableCell>

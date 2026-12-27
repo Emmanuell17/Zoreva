@@ -37,6 +37,7 @@ import {
   removeShift,
   updateShift,
 } from "@/lib/services/schedule";
+import { areaKey, uniqueAreas } from "@/lib/shifts/areas";
 import { shiftTone, toneBlock } from "@/lib/shift-tone";
 import { calendarDayKey, isPastShift, sortShifts } from "@/lib/shift-utils";
 import { cn, formatTimeRange } from "@/lib/utils";
@@ -60,6 +61,7 @@ export function AdminShiftsPanel() {
   const { shifts, signups } = useSchedule();
   const [weekStart, setWeekStart] = useState(() => weekStartKey(new Date()));
   const [dialog, setDialog] = useState<Dialog | null>(null);
+  const [areaFilter, setAreaFilter] = useState("");
   const [message, setMessage] = useState<Message | null>(null);
   const [working, setWorking] = useState(false);
   const lock = useRef(false);
@@ -70,9 +72,15 @@ export function AdminShiftsPanel() {
   const isPastWeek = weekStart < thisWeek;
   const days = weekDayKeys(weekStart);
   const weekShifts = sortShifts(shiftsInWeek(shifts, weekStart));
-  const coverage = coverageForShifts(weekShifts, signups);
+  const areas = uniqueAreas(weekShifts.map((shift) => shift.area)).sort((a, b) => a.localeCompare(b));
+  // Another week may not use the chosen area, and then everything is shown.
+  const activeArea = areas.find((area) => areaKey(area) === areaFilter);
+  const shownShifts = activeArea
+    ? weekShifts.filter((shift) => areaKey(shift.area) === areaFilter)
+    : weekShifts;
+  const coverage = coverageForShifts(shownShifts, signups);
   const drafts = weekShifts.filter((shift) => shift.status === "draft");
-  const waiting = weekShifts
+  const waiting = shownShifts
     .filter((shift) => shift.status !== "draft")
     .flatMap((shift) =>
       peopleOnShift(shift, signups).filter((id) => !hasConfirmed(shift, id, signups)),
@@ -200,6 +208,30 @@ export function AdminShiftsPanel() {
             </section>
           ) : (
             <>
+              {areas.length > 1 ? (
+                <div role="group" aria-label="Show an area" className="mb-4 flex flex-wrap gap-1.5">
+                  {["", ...areas].map((area) => {
+                    const selected = areaKey(area) === areaKey(activeArea);
+                    return (
+                      <button
+                        key={area}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => setAreaFilter(areaKey(area))}
+                        className={cn(
+                          "min-h-10 rounded-md border px-3 text-sm font-medium transition-colors",
+                          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-night",
+                          selected
+                            ? "border-foreground bg-foreground text-white"
+                            : "border-border bg-surface text-soft hover:border-muted",
+                        )}
+                      >
+                        {area || "All areas"}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
               <div className="mb-3 flex flex-wrap items-center justify-between gap-x-6 gap-y-1 text-sm">
                 <p className="font-semibold">
                   {coverage.filled} of {coverage.headcount} spots filled
@@ -212,7 +244,7 @@ export function AdminShiftsPanel() {
 
               <div className="grid gap-4 lg:grid-cols-7 lg:gap-2">
                 {days.map((day) => {
-                  const items = weekShifts.filter((shift) => calendarDayKey(shift.date) === day);
+                  const items = shownShifts.filter((shift) => calendarDayKey(shift.date) === day);
                   const canAdd = day >= today;
                   return (
                     <section key={day} aria-label={formatDay(day, { weekday: "long", day: "numeric", month: "long" })}>
@@ -402,6 +434,9 @@ function ShiftBlock({
         {formatTimeRange(shift.startTime, shift.endTime)}
       </span>
       <span className="grid w-full gap-1 p-1.5">
+        {shift.area ? (
+          <span className="truncate px-0.5 text-sm font-semibold">{shift.area}</span>
+        ) : null}
         {isDraft || shift.label ? (
           <span className="truncate px-0.5 text-xs text-muted">
             {[isDraft ? "Draft" : null, shift.label].filter(Boolean).join(" · ")}

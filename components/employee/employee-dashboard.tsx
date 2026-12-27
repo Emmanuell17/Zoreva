@@ -18,6 +18,7 @@ import { useShiftCommand } from "@/hooks/use-shift-command";
 import { coverageForShift, isPublishedShift, shiftsForEmployee } from "@/lib/rota/week";
 import { confirmShift, submitHours } from "@/lib/services/schedule";
 import { hoursForSignup, isPastShift, isUpcomingShift } from "@/lib/shift-utils";
+import { shiftName } from "@/lib/shifts/areas";
 import { formatDayLabel } from "@/lib/utils";
 import type { Shift } from "@/types";
 
@@ -180,7 +181,7 @@ function NextStep({
         <ShiftTime startTime={shift.startTime} endTime={shift.endTime} className="w-24 py-3" />
         <div className="min-w-0">
           <p className="text-lg font-bold">{formatDayLabel(shift.date)}</p>
-          {shift.label ? <p className="text-muted">{shift.label}</p> : null}
+          {shiftName(shift) ? <p className="text-muted">{shiftName(shift)}</p> : null}
           {shift.note ? <p className="text-sm text-soft">{shift.note}</p> : null}
         </div>
       </div>

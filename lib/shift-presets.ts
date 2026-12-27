@@ -7,6 +7,7 @@ export const defaultShiftPresets = [
 
 export type ShiftPreset = {
   label: string;
+  area: string;
   startTime: string;
   endTime: string;
   slots: number;
@@ -17,6 +18,7 @@ export function getShiftPresets(): ShiftPreset[] {
   if (company && company.shiftTemplates.length > 0) {
     return company.shiftTemplates.map((template) => ({
       label: template.name,
+      area: template.area ?? "",
       startTime: template.startTime,
       endTime: template.endTime,
       slots: template.slots,
@@ -25,6 +27,7 @@ export function getShiftPresets(): ShiftPreset[] {
 
   return defaultShiftPresets.map((preset) => ({
     label: preset.label,
+    area: "",
     startTime: preset.startTime,
     endTime: preset.endTime,
     slots: preset.slots,

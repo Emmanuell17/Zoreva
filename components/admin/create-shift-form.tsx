@@ -1,10 +1,12 @@
 "use client";
 
 import { useRef, useState } from "react";
+import { AreaInput } from "@/components/shifts/area-input";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Modal } from "@/components/ui/modal";
 import { Notice } from "@/components/ui/notice";
+import { getActiveCompany } from "@/lib/company/store";
 import { formatDay } from "@/lib/format-day";
 import { formatWeekRange, weekDayKeys, weekStartKey } from "@/lib/rota/week";
 import type { CreateShiftInput } from "@/lib/services/schedule";
@@ -12,6 +14,7 @@ import { getScheduleSnapshot } from "@/lib/services/schedule";
 import { getShiftPresets } from "@/lib/shift-presets";
 import { shiftTone, toneBlock } from "@/lib/shift-tone";
 import { calendarDayKey, isSameShiftSlot, signupsForShift } from "@/lib/shift-utils";
+import { knownAreas, shiftName } from "@/lib/shifts/areas";
 import { defaultSelectedDays, shiftsToCreate } from "@/lib/shifts/create-defaults";
 import { cn, formatTimeRange } from "@/lib/utils";
 import {
@@ -38,6 +41,7 @@ type ShiftDraft = {
   endTime: string;
   slots: string;
   label: string;
+  area: string;
   note: string;
 };
 
@@ -58,6 +62,7 @@ function draftToInput(date: string, draft: ShiftDraft): CreateShiftInput {
     endTime: draft.endTime,
     slots: Number(draft.slots),
     label: draft.label.trim() || null,
+    area: draft.area.trim() || null,
     note: draft.note.trim() || null,
     positions: [],
   };
@@ -127,6 +132,7 @@ function CreateForm({ onClose, onCreate, initialDate }: CreateShiftFormProps) {
               endTime: preset.endTime,
               slots: presetSlots[index] ?? "",
               label: preset.label,
+              area: preset.area,
               note: "",
             },
           ]
@@ -221,11 +227,20 @@ function CreateForm({ onClose, onCreate, initialDate }: CreateShiftFormProps) {
                     >
                       {formatTimeRange(preset.startTime, preset.endTime)}
                     </span>
-                    <span className="truncate font-medium">{preset.label}</span>
+                    <span className="min-w-0">
+                      <span className="block truncate leading-tight font-medium">
+                        {preset.area || preset.label}
+                      </span>
+                      {preset.area ? (
+                        <span className="block truncate text-sm leading-tight text-muted">
+                          {preset.label}
+                        </span>
+                      ) : null}
+                    </span>
                   </label>
                   {selected ? (
                     <PeopleCount
-                      label={`People on ${preset.label}`}
+                      label={`People on ${shiftName(preset)}`}
                       value={presetSlots[index] ?? ""}
                       onChange={(value) =>
                         setPresetSlots((current) =>
@@ -250,7 +265,7 @@ function CreateForm({ onClose, onCreate, initialDate }: CreateShiftFormProps) {
                 variant="ghost"
                 className="justify-self-start"
                 onClick={() =>
-                  setCustom({ startTime: "", endTime: "", slots: "1", label: "", note: "" })
+                  setCustom({ startTime: "", endTime: "", slots: "1", label: "", area: "", note: "" })
                 }
               >
                 Add another time
@@ -278,6 +293,7 @@ function EditForm({ onClose, onUpdate, shift }: CreateShiftFormProps & { shift: 
     endTime: shift.endTime,
     slots: String(shift.slots),
     label: shift.label ?? "",
+    area: shift.area ?? "",
     note: shift.note ?? "",
   });
   const { saving, error, setError, submit, close } = useSubmit(onClose);
@@ -300,7 +316,7 @@ function EditForm({ onClose, onUpdate, shift }: CreateShiftFormProps & { shift: 
         };
       }
       if (shifts.some((item) => item.id !== shift.id && isSameShiftSlot(item, input))) {
-        return { ok: false, reason: "That shift already exists for this day and time." };
+        return { ok: false, reason: "That area already has a shift on this day at these times." };
       }
       return onUpdate(shift.id, input);
     });
@@ -371,6 +387,12 @@ function DraftFields({
           onChange={(event) => onChange({ ...draft, label: event.target.value })}
         />
       </div>
+      <AreaInput
+        name="area"
+        value={draft.area}
+        suggestions={knownAreas(getActiveCompany())}
+        onChange={(area) => onChange({ ...draft, area })}
+      />
       <Input
         label="Note for the team (optional)"
         name="note"
@@ -392,7 +414,7 @@ function PeopleCount({
 }) {
   return (
     <label className="flex shrink-0 items-center gap-2 text-sm text-muted">
-      <span aria-hidden>People</span>
+      <span aria-hidden className="max-sm:hidden">People</span>
       <input
         type="number"
         min={1}

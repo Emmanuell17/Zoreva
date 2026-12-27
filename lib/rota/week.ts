@@ -1,4 +1,5 @@
 import { calendarDayKey, sortShifts } from "@/lib/shift-utils";
+import { areaKey } from "@/lib/shifts/areas";
 import { formatDay } from "@/lib/format-day";
 import { shiftsOverlap } from "@/lib/time/interval";
 import type { Shift, ShiftSignup } from "@/types";
@@ -223,7 +224,7 @@ export function duplicateWeek(input: {
   const existing = input.existing ?? [];
   const taken = new Set(
     shiftsInWeek(existing, targetWeek).map(
-      (shift) => `${calendarDayKey(shift.date)}|${shift.startTime}|${shift.endTime}`,
+      (shift) => `${calendarDayKey(shift.date)}|${shift.startTime}|${shift.endTime}|${areaKey(shift.area)}`,
     ),
   );
   const created: Shift[] = [];
@@ -232,7 +233,7 @@ export function duplicateWeek(input: {
   for (const shift of input.source) {
     if (weekStartKey(shift.date) !== sourceWeek) continue;
     const date = addDaysToKey(calendarDayKey(shift.date), 7);
-    const key = `${date}|${shift.startTime}|${shift.endTime}`;
+    const key = `${date}|${shift.startTime}|${shift.endTime}|${areaKey(shift.area)}`;
     if (taken.has(key)) {
       skipped += 1;
       continue;
@@ -245,6 +246,7 @@ export function duplicateWeek(input: {
       endTime: shift.endTime,
       slots: shift.slots,
       label: shift.label ?? null,
+      area: shift.area ?? null,
       note: shift.note ?? null,
       positions: shift.positions?.length ? [...shift.positions] : null,
       assigneeIds: [],

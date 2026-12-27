@@ -1,17 +1,19 @@
+import Image from "next/image";
 import { LandingAccount } from "@/components/landing/landing-account";
 import { WeekBoard } from "@/components/landing/week-board";
 import { Wordmark } from "@/components/ui/wordmark";
+import { VENUES } from "@/lib/company/venues";
 import { shiftTone, toneBlock } from "@/lib/shift-tone";
 import { cn } from "@/lib/utils";
 
 const STEPS = [
   {
     title: "People say when they can work",
-    body: "Everyone sets their usual week once, then changes single dates when life gets in the way.",
+    body: "Chefs, servers and bar staff set their usual week once, then change single dates when life gets in the way.",
   },
   {
     title: "You plan the week",
-    body: "Add shifts or copy last week. It stays a draft that only you can see.",
+    body: "Add shifts for the kitchen, the floor and the bar, or copy last week. It stays a draft that only you can see.",
   },
   {
     title: "You publish it",
@@ -21,12 +23,16 @@ const STEPS = [
     title: "They confirm",
     body: "A striped name turns solid when that person says they are coming.",
   },
+  {
+    title: "You approve the hours",
+    body: "After the shift, people send the hours they worked. You approve or correct them, then download them for payroll.",
+  },
 ];
 
 const RULES = [
   {
     title: "The same person in two places",
-    body: "Zoreva stops anyone from holding two shifts that overlap, including a night shift that runs into the next morning.",
+    body: "Zoreva stops anyone from holding two shifts that overlap, including a late close that runs into the next morning.",
   },
   {
     title: "Too many people on one shift",
@@ -65,13 +71,39 @@ export function LandingPage() {
             Know who&apos;s coming to work.
           </h1>
           <p className="mt-5 max-w-xl text-lg leading-relaxed text-soft sm:text-xl">
-            Plan the week around when your team can work. Publish it, and see who has confirmed
-            before the shift starts.
+            Weekly rotas for restaurants, cafés, bars and hotels. Plan each area around when your
+            team can work, and see who has confirmed before service starts.
           </p>
           <LandingAccount placement="hero" />
           <div className="mt-12 sm:mt-16">
             <WeekBoard />
           </div>
+        </section>
+
+        <section className="mx-auto w-full max-w-6xl px-4 pb-16 sm:px-6 sm:pb-24">
+          <h2 className="max-w-2xl text-3xl leading-tight font-extrabold tracking-tight text-balance sm:text-4xl">
+            Built for food and hospitality
+          </h2>
+          <p className="mt-4 max-w-xl text-lg leading-relaxed text-soft">
+            Tell us what kind of place you run, and Zoreva suggests its areas and usual shifts. You
+            can change all of them.
+          </p>
+          <ul className="mt-10 grid grid-cols-2 gap-x-3 gap-y-6 sm:grid-cols-3 sm:gap-x-5 sm:gap-y-8">
+            {VENUES.map((venue) => (
+              <li key={venue.id}>
+                <Image
+                  src={`/venues/${venue.id}.webp`}
+                  alt=""
+                  width={600}
+                  height={400}
+                  sizes="(min-width: 1152px) 360px, (min-width: 640px) 33vw, 50vw"
+                  className="aspect-[3/2] w-full rounded-lg object-cover"
+                />
+                <h3 className="mt-3 leading-tight font-bold sm:text-lg">{venue.name}</h3>
+                <p className="mt-1 text-sm leading-snug text-muted">{venue.staff}</p>
+              </li>
+            ))}
+          </ul>
         </section>
 
         <section className="bg-surface">
@@ -120,7 +152,7 @@ export function LandingPage() {
               ))}
             </dl>
             <p className="mt-12 max-w-2xl border-t border-white/25 pt-6 leading-relaxed text-white/80">
-              Weeks start on Monday, the clock runs to 24:00, and every shift follows your
+              Weeks start on Monday, times use the 24-hour clock, and every shift follows your
               company&apos;s own time zone, summer time included.
             </p>
           </div>
@@ -131,7 +163,7 @@ export function LandingPage() {
             Bring your team in with one code
           </h2>
           <p className="mt-4 max-w-xl text-lg leading-relaxed text-soft">
-            Set up your company, then share the code or the invite link. Zoreva runs in the browser,
+            Set up your venue, then share the code or the invite link. Zoreva runs in the browser,
             so nobody has to install anything.
           </p>
           <LandingAccount placement="footer" />
@@ -141,7 +173,7 @@ export function LandingPage() {
       <footer className="border-t border-border">
         <div className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-6 text-sm text-muted sm:px-6">
           <Wordmark className="text-base text-foreground" />
-          <p>Availability and shifts for teams that work in turns.</p>
+          <p>Rotas and hours for food and hospitality teams.</p>
         </div>
       </footer>
     </div>

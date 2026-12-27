@@ -17,6 +17,7 @@ import { useShiftCommand } from "@/hooks/use-shift-command";
 import { shiftsForEmployee } from "@/lib/rota/week";
 import { confirmShift, leaveShift } from "@/lib/services/schedule";
 import { isUpcomingShift } from "@/lib/shift-utils";
+import { shiftName } from "@/lib/shifts/areas";
 import { formatDayLabel, formatTimeRange } from "@/lib/utils";
 import type { Shift } from "@/types";
 
@@ -82,7 +83,7 @@ export function EmployeeSchedulePanel() {
             date={shift.date}
             startTime={shift.startTime}
             endTime={shift.endTime}
-            label={shift.label}
+            label={shiftName(shift)}
             note={shift.note}
             badges={
               <Badge variant={confirmed ? "confirmed" : "pending"}>

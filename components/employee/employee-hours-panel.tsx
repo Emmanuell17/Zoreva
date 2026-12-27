@@ -22,6 +22,7 @@ import {
   hoursForSignup,
   isPastShift,
 } from "@/lib/shift-utils";
+import { shiftName } from "@/lib/shifts/areas";
 import { formatTimeRange } from "@/lib/utils";
 import type { HoursEntry, Shift } from "@/types";
 
@@ -87,7 +88,7 @@ export function EmployeeHoursPanel() {
                 date={shift.date}
                 startTime={shift.startTime}
                 endTime={shift.endTime}
-                label={shift.label}
+                label={shiftName(shift)}
                 badges={<Badge variant="warning">Hours due</Badge>}
                 meta={`Scheduled ${formatHourCount(hoursBetween(shift.startTime, shift.endTime))}`}
                 actions={
@@ -129,7 +130,7 @@ export function EmployeeHoursPanel() {
                 date={shift.date}
                 startTime={shift.startTime}
                 endTime={shift.endTime}
-                label={shift.label}
+                label={shiftName(shift)}
                 badges={
                   entry?.status === "APPROVED" ? (
                     <Badge variant="success">Approved</Badge>

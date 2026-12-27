@@ -49,9 +49,11 @@ import {
   hoursForSignup,
   isPastShift,
   isSameShiftSlot,
+  isSameShiftTime,
   signupsForShift,
   sortShifts,
 } from "@/lib/shift-utils";
+import { cleanArea, knownAreas } from "@/lib/shifts/areas";
 import { shiftsOverlap } from "@/lib/time/interval";
 import { DEFAULT_BUSINESS_TIMEZONE } from "@/lib/time/zoned";
 import { uniqueId } from "@/lib/unique-id";
@@ -69,6 +71,7 @@ export type CreateShiftInput = {
   endTime: string;
   slots: number;
   label?: string | null;
+  area?: string | null;
   note?: string | null;
   positions?: string[] | null;
 };
@@ -336,6 +339,7 @@ export function createShifts(
 
     if (uniqueInputs.length === 0) return { ok: true, created: [] };
 
+    const areas = knownAreas(getActiveCompany());
     const created = uniqueInputs.map((input, index) => ({
       id: `shift_${Date.now()}_${index}`,
       date: input.date,
@@ -343,6 +347,7 @@ export function createShifts(
       endTime: input.endTime,
       slots: input.slots,
       label: input.label?.trim() || null,
+      area: cleanArea(input.area, areas),
       note: input.note?.trim() || null,
       positions: input.positions?.length ? [...input.positions] : null,
       assigneeIds: [] as string[],
@@ -385,7 +390,7 @@ export function updateShift(
   }
 
   // People agreed to these hours, and their bookings are checked against them.
-  if (isPublishedShift(existing) && taken > 0 && !isSameShiftSlot(existing, input)) {
+  if (isPublishedShift(existing) && taken > 0 && !isSameShiftTime(existing, input)) {
     return {
       ok: false,
       reason: "People are already on this shift. Take them off before you change its day or time.",
@@ -398,10 +403,11 @@ export function updateShift(
   if (duplicate) {
     return {
       ok: false,
-      reason: "That shift already exists for this day and time.",
+      reason: "That area already has a shift on this day at these times.",
     };
   }
 
+  const areas = knownAreas(getActiveCompany());
   shifts = shifts.map((shift) => {
     if (shift.id !== shiftId) return shift;
     return {
@@ -411,6 +417,7 @@ export function updateShift(
       endTime: input.endTime,
       slots: input.slots,
       label: input.label?.trim() || null,
+      area: cleanArea(input.area, areas),
       note: input.note?.trim() || null,
       positions: input.positions?.length ? [...input.positions] : null,
     };

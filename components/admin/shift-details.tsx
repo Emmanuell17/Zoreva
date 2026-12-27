@@ -9,6 +9,7 @@ import { isJoinedMember } from "@/lib/company/membership";
 import { coverageForShift, formatShiftDay, hasConfirmed, peopleOnShift } from "@/lib/rota/week";
 import { getEmployeeName } from "@/lib/services";
 import { assignEmployee, takeOffShift } from "@/lib/services/schedule";
+import { shiftName } from "@/lib/shifts/areas";
 import { formatTimeRange } from "@/lib/utils";
 import type { Shift, ShiftSignup, User } from "@/types";
 
@@ -86,7 +87,7 @@ export function ShiftDetails({
         if (!lock.current) onClose();
       }}
       title={`${formatShiftDay(shift.date)}, ${formatTimeRange(shift.startTime, shift.endTime)}`}
-      description={[shift.label, `${coverage.filled} of ${coverage.headcount} people`, isDraft ? "Draft" : null]
+      description={[shiftName(shift), `${coverage.filled} of ${coverage.headcount} people`, isDraft ? "Draft" : null]
         .filter(Boolean)
         .join(" · ")}
     >

@@ -45,6 +45,7 @@ type SignedSchedule = {
     slots: number;
     status?: string;
     label?: string | null;
+    area?: string | null;
     note?: string | null;
     assigneeIds?: string[] | null;
   }>;
@@ -75,6 +76,7 @@ export function scheduleSignature(company: SignedSchedule): string {
         shift.slots,
         shift.status ?? "published",
         shift.label ?? "",
+        shift.area ?? "",
         shift.note ?? "",
         [...(shift.assigneeIds ?? [])].sort().join(","),
       ].join("|"),

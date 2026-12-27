@@ -3,12 +3,14 @@
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
 import { useAuth } from "@/components/auth/auth-provider";
+import { AreaInput } from "@/components/shifts/area-input";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { VenuePicker } from "@/components/setup/venue-picker";
 import { defaultShiftTemplates, templateDefaults } from "@/lib/company/defaults";
 import { ownerIdFromAuth, persistNewCompanyWorkspace } from "@/lib/company/store";
 import { venueById, type Venue } from "@/lib/company/venues";
+import { areaKey } from "@/lib/shifts/areas";
 import { cn } from "@/lib/utils";
 import {
   hasFieldErrors,
@@ -20,6 +22,7 @@ import {
 } from "@/lib/validation";
 
 type ShiftDraft = {
+  area: string;
   name: string;
   startTime: string;
   endTime: string;
@@ -44,16 +47,19 @@ function venueDrafts(venue: Venue): ShiftDraft[] {
   return venue.shifts.map((shift) => ({ ...shift, slots: String(shift.slots) }));
 }
 
-/** Two shifts with the same times count as one, so this suggests times that are still free. */
+/** The same times in one area count as one shift, so this suggests times that are still free. */
 function anotherShift(current: ShiftDraft[]): ShiftDraft {
   const free = defaultShiftTemplates.find(
     (preset) =>
       !current.some(
-        (shift) => shift.startTime === preset.startTime && shift.endTime === preset.endTime,
+        (shift) =>
+          !shift.area.trim() &&
+          shift.startTime === preset.startTime &&
+          shift.endTime === preset.endTime,
       ),
   );
   const preset = free ?? templateDefaults(current.length);
-  return { ...preset, slots: String(preset.slots) };
+  return { ...preset, area: "", slots: String(preset.slots) };
 }
 
 export function CompanySetupForm() {
@@ -114,6 +120,17 @@ export function CompanySetupForm() {
     const next: FieldErrors = {};
     form.shifts.forEach((shift, shiftIndex) => {
       const times = validateTimeRange(shift.startTime, shift.endTime);
+      const repeated = form.shifts
+        .slice(0, shiftIndex)
+        .some(
+          (other) =>
+            other.startTime === shift.startTime &&
+            other.endTime === shift.endTime &&
+            areaKey(other.area) === areaKey(shift.area),
+        );
+      next[`shift-${shiftIndex}-area`] = repeated
+        ? "Another shift already has this area and these times."
+        : undefined;
       next[`shift-${shiftIndex}-name`] = validateRequired(shift.name, "Shift name");
       next[`shift-${shiftIndex}-startTime`] = times.startTime;
       next[`shift-${shiftIndex}-endTime`] = times.endTime;
@@ -162,6 +179,7 @@ export function CompanySetupForm() {
           employeeCount: 1,
           shiftTemplates: form.shifts.map((shift) => ({
             name: shift.name,
+            area: shift.area,
             startTime: shift.startTime,
             endTime: shift.endTime,
             slots: Number(shift.slots),
@@ -251,6 +269,13 @@ export function CompanySetupForm() {
                         : undefined
                     }
                     onChange={(event) => updateShift(index, { name: event.target.value })}
+                  />
+                  <AreaInput
+                    name={`shift-${index}-area`}
+                    value={shift.area}
+                    suggestions={venueById(form.venueType)?.areas ?? []}
+                    error={errors[`shift-${index}-area`]}
+                    onChange={(area) => updateShift(index, { area })}
                   />
                   <div className="grid grid-cols-2 gap-3">
                     <Input

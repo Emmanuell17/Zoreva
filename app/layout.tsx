@@ -11,7 +11,7 @@ const schibsted = Schibsted_Grotesk({
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
-  title: { default: "Zoreva: availability and shift planning", template: "%s · Zoreva" },
+  title: { default: "Zoreva: rotas for restaurants, cafés, bars and hotels", template: "%s · Zoreva" },
   description: SITE_DESCRIPTION,
   applicationName: "Zoreva",
   openGraph: {

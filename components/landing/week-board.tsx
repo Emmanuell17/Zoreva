@@ -17,20 +17,20 @@ type Row = {
 const ROWS: Row[] = [
   {
     tone: "morning",
-    name: "Morning",
-    time: "06:00 – 14:00",
+    name: "Kitchen",
+    time: "10:00 – 18:00",
     people: [["Aoife", "Mateusz"], ["Aoife", "Inès"], ["Jonas", "Mateusz"], ["Aoife", "Jonas"], ["Inès", "Mateusz"], ["Jonas", null], ["Inès", "Aoife"]],
   },
   {
     tone: "afternoon",
-    name: "Afternoon",
-    time: "14:00 – 22:00",
+    name: "Floor",
+    time: "17:00 – 23:00",
     people: [["Chiara", "Elif"], ["Chiara", "Tomás"], ["Elif", null], ["Tomás", "Chiara"], ["Elif", "Tomás"], ["Chiara", "Elif"], ["Tomás", null]],
   },
   {
     tone: "night",
-    name: "Night",
-    time: "22:00 – 06:00",
+    name: "Bar",
+    time: "18:00 – 02:00",
     people: [["Sanne", null], ["Sanne", "Nikos"], ["Nikos", "Sanne"], ["Nikos", null], ["Sanne", "Nikos"], ["Nikos", "Sanne"], ["Sanne", null]],
   },
 ];

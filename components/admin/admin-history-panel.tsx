@@ -14,6 +14,7 @@ import {
   isPastShift,
   sortShifts,
 } from "@/lib/shift-utils";
+import { shiftName } from "@/lib/shifts/areas";
 import { formatTimeRange } from "@/lib/utils";
 
 export function AdminHistoryPanel() {
@@ -45,7 +46,7 @@ export function AdminHistoryPanel() {
               date={shift.date}
               startTime={shift.startTime}
               endTime={shift.endTime}
-              label={shift.label}
+              label={shiftName(shift)}
               badges={
                 <Badge variant="default">
                   {people.length} {people.length === 1 ? "person" : "people"}

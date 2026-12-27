@@ -21,6 +21,7 @@ export function buildCompanyWorkspace(
     startTime: template.startTime,
     endTime: template.endTime,
     slots: template.slots,
+    area: template.area?.trim() || null,
     positions: template.positions.map((position) => position.trim()).filter(Boolean),
   }));
 

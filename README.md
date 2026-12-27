@@ -2,7 +2,7 @@
 
 **Choose a shift. Confirm attendance. Enter hours.**
 
-Zoreva is a mobile-first shift coordination app. Managers open shifts. Employees choose one, confirm they are coming, and enter hours after the shift.
+Zoreva is a mobile-first shift coordination app for food and hospitality teams. Managers open shifts for each area, such as kitchen, floor or bar. Employees choose one, confirm they are coming, and enter hours after the shift.
 
 Frontend MVP built with **Next.js 16**, **React 19**, **TypeScript**, **Tailwind CSS 4**, and **Firebase Authentication**.
 
@@ -50,7 +50,7 @@ The schedule service is not a thin CRUD layer. It encodes shop-floor rules in Ty
 - No booking a shift that has already finished
 - No double-booking overlapping times for the same person
 - Capacity cannot drop below people already signed up
-- Duplicate day + time slots are rejected
+- One area cannot have the same day and times twice
 - Shifts with signups cannot be deleted
 - Hours can only be submitted against a real signup
 

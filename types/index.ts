@@ -25,6 +25,7 @@ export type ShiftTemplate = {
   endTime: string;
   slots: number;
   positions: string[];
+  area?: string | null;
 };
 
 export type Company = {
@@ -73,6 +74,8 @@ export type Shift = {
   startTime: string;
   endTime: string;
   label?: string | null;
+  /** The part of the venue, such as Kitchen or Floor. Two areas can have the same times. */
+  area?: string | null;
   slots: number;
   note?: string | null;
   positions?: string[] | null;

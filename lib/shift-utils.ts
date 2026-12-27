@@ -1,5 +1,6 @@
 import { addCivilDays, clockMinutes, shiftsOverlap } from "@/lib/time/interval";
 import { calendarDayInZone, DEFAULT_BUSINESS_TIMEZONE, shiftEndUtc } from "@/lib/time/zoned";
+import { areaKey } from "@/lib/shifts/areas";
 import type { HoursEntry, Shift, ShiftSignup } from "@/types";
 
 /** Finished shifts stay this long so hours, history and "copy last week" keep working. */
@@ -27,10 +28,14 @@ export function calendarDayKey(value: string | Date): string {
   return `${year}-${month}-${day}`;
 }
 
-export function isSameShiftSlot(
-  a: { date: string | Date; startTime: string; endTime: string },
-  b: { date: string | Date; startTime: string; endTime: string },
-): boolean {
+type ShiftSlot = { date: string | Date; startTime: string; endTime: string; area?: string | null };
+
+/** The same shift twice: same day, same times and same area. */
+export function isSameShiftSlot(a: ShiftSlot, b: ShiftSlot): boolean {
+  return isSameShiftTime(a, b) && areaKey(a.area) === areaKey(b.area);
+}
+
+export function isSameShiftTime(a: ShiftSlot, b: ShiftSlot): boolean {
   return (
     calendarDayKey(a.date) === calendarDayKey(b.date) &&
     a.startTime === b.startTime &&
@@ -140,7 +145,8 @@ export function sortShifts(shifts: Shift[]): Shift[] {
   return [...shifts].sort(
     (a, b) =>
       calendarDayKey(a.date).localeCompare(calendarDayKey(b.date)) ||
-      a.startTime.localeCompare(b.startTime),
+      a.startTime.localeCompare(b.startTime) ||
+      areaKey(a.area).localeCompare(areaKey(b.area)),
   );
 }
 

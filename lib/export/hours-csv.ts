@@ -2,6 +2,7 @@ export type HoursRow = {
   name: string;
   email: string;
   date: string;
+  area: string;
   plannedStart: string;
   plannedEnd: string;
   workedStart: string;
@@ -10,7 +11,7 @@ export type HoursRow = {
   note: string;
 };
 
-const HEADERS = ["Name", "Email", "Date", "Planned start", "Planned end", "Worked start", "Worked end", "Hours", "Note"];
+const HEADERS = ["Name", "Email", "Date", "Area", "Planned start", "Planned end", "Worked start", "Worked end", "Hours", "Note"];
 
 /** Spreadsheets run cells that start with these, and names and notes are typed by staff. */
 function safeText(value: string): string {
@@ -33,6 +34,7 @@ export function hoursCsv(rows: HoursRow[], decimalMark: "," | "."): string {
     safeText(row.name),
     safeText(row.email),
     row.date,
+    safeText(row.area),
     row.plannedStart,
     row.plannedEnd,
     row.workedStart,

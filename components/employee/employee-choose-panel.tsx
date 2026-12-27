@@ -16,6 +16,7 @@ import { useShiftCommand } from "@/hooks/use-shift-command";
 import { groupByDay } from "@/lib/group-by-day";
 import { coverageForShift, hasConfirmed, isPublishedShift } from "@/lib/rota/week";
 import { confirmShift, selectShift } from "@/lib/services/schedule";
+import { shiftName } from "@/lib/shifts/areas";
 import { employeeHasOverlap, isUpcomingShift } from "@/lib/shift-utils";
 
 export function EmployeeChoosePanel() {
@@ -112,7 +113,7 @@ export function EmployeeChoosePanel() {
                   date={shift.date}
                   startTime={shift.startTime}
                   endTime={shift.endTime}
-                  label={shift.label}
+                  label={shiftName(shift)}
                   note={shift.note}
                   badges={
                     mine || planned ? (

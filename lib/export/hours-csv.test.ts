@@ -6,6 +6,7 @@ const row = (patch: Partial<HoursRow> = {}): HoursRow => ({
   name: "Aoife Byrne",
   email: "aoife@example.com",
   date: "2026-11-02",
+  area: "Kitchen",
   plannedStart: "22:00",
   plannedEnd: "06:00",
   workedStart: "22:00",
