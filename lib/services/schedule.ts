@@ -2,17 +2,23 @@ import {
   assignEmployeeRemote,
   bookShiftRemote,
   cancelShiftRemote,
+  changeHoursRemote,
+  closeOpeningRemote,
+  confirmAssignmentRemote,
   confirmShiftRemote,
   releaseAssignmentRemote,
+  removeSignupRemote,
   syncShiftOpeningsRemote,
 } from "@/lib/company/cloud";
 import {
+  applySavedHours,
   getActiveCompany,
   getBookingSession,
   getCurrentEmployeeId,
   flushScheduleSave,
   persistActiveSchedule,
   registerScheduleBridge,
+  removeActiveEmployee,
 } from "@/lib/company/store";
 import { assignmentConflicts } from "@/lib/availability/conflicts";
 import { getEmployeeName } from "@/lib/services/employees";
@@ -21,8 +27,10 @@ import {
   coverageForShift,
   duplicateWeek,
   isPublishedShift,
+  peopleOnShift,
   weekStartKey,
 } from "@/lib/rota/week";
+import { prepareHoursApproval, prepareHoursEdit, type HoursChange } from "@/lib/hours/review";
 import { hoursSeed } from "@/lib/mocks/hours";
 import { shiftsSeed } from "@/lib/mocks/shifts";
 import { signupsSeed } from "@/lib/mocks/signups";
@@ -41,11 +49,14 @@ import {
   hoursForSignup,
   isPastShift,
   isSameShiftSlot,
+  isSameShiftTime,
   signupsForShift,
   sortShifts,
 } from "@/lib/shift-utils";
+import { cleanArea, knownAreas, worksInArea } from "@/lib/shifts/areas";
 import { shiftsOverlap } from "@/lib/time/interval";
 import { DEFAULT_BUSINESS_TIMEZONE } from "@/lib/time/zoned";
+import { uniqueId } from "@/lib/unique-id";
 import type { HoursEntry, Shift, ShiftSignup } from "@/types";
 
 export type ScheduleSnapshot = {
@@ -60,6 +71,7 @@ export type CreateShiftInput = {
   endTime: string;
   slots: number;
   label?: string | null;
+  area?: string | null;
   note?: string | null;
   positions?: string[] | null;
 };
@@ -79,7 +91,8 @@ let snapshot = buildSnapshot();
 
 const HOLD_MS = 20_000;
 const heldSignups = new Map<string, { signup: ShiftSignup; expires: number }>();
-const heldRemovals = new Map<string, number>();
+/** Booking the same shift again reuses the id, so the time it was chosen tells them apart. */
+const heldRemovals = new Map<string, { selectedAt: number; expires: number }>();
 
 const listeners = new Set<() => void>();
 
@@ -140,20 +153,24 @@ function rememberSignup(signup: ShiftSignup) {
   });
 }
 
-function rememberRemoval(id: string) {
-  heldSignups.delete(id);
-  heldRemovals.set(id, Date.now() + HOLD_MS);
+function rememberRemoval(signup: ShiftSignup) {
+  heldSignups.delete(signup.id);
+  heldRemovals.set(signup.id, {
+    selectedAt: new Date(signup.selectedAt).getTime(),
+    expires: Date.now() + HOLD_MS,
+  });
 }
 
 function reconcileSignups(incoming: ShiftSignup[]): ShiftSignup[] {
   const now = Date.now();
-  const removed = new Set<string>();
-  for (const [id, expires] of heldRemovals) {
-    if (expires <= now) heldRemovals.delete(id);
-    else removed.add(id);
+  for (const [id, held] of heldRemovals) {
+    if (held.expires <= now) heldRemovals.delete(id);
   }
   let next = incoming
-    .filter((signup) => !removed.has(signup.id))
+    .filter(
+      (signup) =>
+        heldRemovals.get(signup.id)?.selectedAt !== new Date(signup.selectedAt).getTime(),
+    )
     .map((signup) => ({ ...signup }));
 
   for (const [id, held] of heldSignups) {
@@ -234,7 +251,7 @@ function localHeld(employeeId: string): HeldShift[] {
     if (signup.employeeId !== employeeId) continue;
     if (signup.status !== "SELECTED" && signup.status !== "CONFIRMED") continue;
     const shift = shifts.find((item) => item.id === signup.shiftId);
-    if (!shift) continue;
+    if (!shift || isPastShift(shift, new Date(), businessZone())) continue;
     const opening = openingFromShift(shift, 0);
     held.push({
       shiftId: shift.id,
@@ -314,11 +331,15 @@ export function createShifts(
       const alreadyListed = uniqueInputs.some((item) => isSameShiftSlot(item, input));
       const alreadySaved = shifts.some((shift) => isSameShiftSlot(shift, input));
       if (alreadyListed || alreadySaved) continue;
+      if (inputHasPassed(input)) {
+        return { ok: false, reason: "That shift would already be over. Pick a later day or time." };
+      }
       uniqueInputs.push(input);
     }
 
     if (uniqueInputs.length === 0) return { ok: true, created: [] };
 
+    const areas = knownAreas(getActiveCompany());
     const created = uniqueInputs.map((input, index) => ({
       id: `shift_${Date.now()}_${index}`,
       date: input.date,
@@ -326,6 +347,7 @@ export function createShifts(
       endTime: input.endTime,
       slots: input.slots,
       label: input.label?.trim() || null,
+      area: cleanArea(input.area, areas),
       note: input.note?.trim() || null,
       positions: input.positions?.length ? [...input.positions] : null,
       assigneeIds: [] as string[],
@@ -355,11 +377,23 @@ export function updateShift(
     return { ok: false, reason: "This shift has already finished." };
   }
 
+  if (inputHasPassed(input)) {
+    return { ok: false, reason: "That shift would already be over. Pick a later day or time." };
+  }
+
   const taken = coverageForShift(existing, signups).filled;
   if (input.slots < taken) {
     return {
       ok: false,
       reason: `${taken} ${taken === 1 ? "person is" : "people are"} already on this shift. Keep at least ${taken} spots.`,
+    };
+  }
+
+  // People agreed to these hours, and their bookings are checked against them.
+  if (isPublishedShift(existing) && taken > 0 && !isSameShiftTime(existing, input)) {
+    return {
+      ok: false,
+      reason: "People are already on this shift. Take them off before you change its day or time.",
     };
   }
 
@@ -369,10 +403,11 @@ export function updateShift(
   if (duplicate) {
     return {
       ok: false,
-      reason: "That shift already exists for this day and time.",
+      reason: "That area already has a shift on this day at these times.",
     };
   }
 
+  const areas = knownAreas(getActiveCompany());
   shifts = shifts.map((shift) => {
     if (shift.id !== shiftId) return shift;
     return {
@@ -382,6 +417,7 @@ export function updateShift(
       endTime: input.endTime,
       slots: input.slots,
       label: input.label?.trim() || null,
+      area: cleanArea(input.area, areas),
       note: input.note?.trim() || null,
       positions: input.positions?.length ? [...input.positions] : null,
     };
@@ -398,14 +434,18 @@ export function removeShift(
   if (denied) return denied;
   const shift = getShiftById(shiftId);
   if (!shift) return { ok: false, reason: "That shift is no longer available." };
-  if (isPastShift(shift, new Date(), businessZone())) {
+  if (isPublishedShift(shift) && isPastShift(shift, new Date(), businessZone())) {
     return { ok: false, reason: "This shift has already finished." };
   }
-  if (signupsForShift(signups, shiftId).length > 0) {
-    return {
-      ok: false,
-      reason: "People have already chosen this shift, so it stays on the rota.",
-    };
+  const companyId = managedCompanyId();
+  if (companyId && isPublishedShift(shift)) {
+    if (!(await closeOpeningRemote(companyId, shiftId))) {
+      return { ok: false, reason: "Could not remove the shift. Check your connection and try again." };
+    }
+  }
+  for (const employeeId of peopleOnShift(shift, signups)) {
+    const released = await takeOff(shift, employeeId);
+    if (!released.ok) return released;
   }
 
   shifts = shifts.filter((item) => item.id !== shiftId);
@@ -413,15 +453,62 @@ export function removeShift(
   });
 }
 
+function managedCompanyId(): string | null {
+  const session = getBookingSession();
+  const company = getActiveCompany();
+  if (!canUseFirestore() || !company || session?.role !== "ADMIN") return null;
+  return session.companyId === company.id ? company.id : null;
+}
+
+/** Releases the person's booking on the server first, then in this device's copy. */
+async function takeOff(
+  shift: Shift,
+  employeeId: string,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const companyId = managedCompanyId();
+  for (const signup of signups.filter(
+    (item) => item.shiftId === shift.id && item.employeeId === employeeId,
+  )) {
+    if (companyId) {
+      const removed = await removeSignupRemote(companyId, signup);
+      if (!removed.ok) return removed;
+    }
+    rememberRemoval(signup);
+    signups = signups.filter((item) => item.id !== signup.id);
+  }
+  if ((shift.assigneeIds ?? []).includes(employeeId)) {
+    if (companyId && isPublishedShift(shift)) {
+      const released = await releaseAssignmentRemote(companyId, employeeId, shift.id);
+      if (!released.ok) return released;
+    }
+    const without = (ids?: string[] | null) => (ids ?? []).filter((id) => id !== employeeId);
+    shifts = shifts.map((item) =>
+      item.id === shift.id
+        ? {
+            ...item,
+            assigneeIds: without(item.assigneeIds),
+            confirmedAssigneeIds: without(item.confirmedAssigneeIds),
+          }
+        : item,
+    );
+  }
+  return { ok: true };
+}
+
+function inputHasPassed(input: CreateShiftInput): boolean {
+  return isPastShift({ id: "", ...input } as Shift, new Date(), businessZone());
+}
+
 function businessZone(): string {
   return getActiveCompany()?.timezone || DEFAULT_BUSINESS_TIMEZONE;
 }
 
-export async function assignEmployee(
+export function assignEmployee(
   shiftId: string,
   employeeId: string,
   options?: { acknowledgeWarnings?: boolean },
 ): Promise<{ ok: true } | { ok: false; reason: string; level: "block" | "warn"; warnings: string[] }> {
+  return enqueue(async () => {
   const denied = managerDenied();
   if (denied) return { ...denied, level: "block", warnings: [] };
   const shift = getShiftById(shiftId);
@@ -436,6 +523,7 @@ export async function assignEmployee(
   const conflicts = assignmentConflicts({
     employeeId,
     employeeName: getEmployeeName(employeeId),
+    person: company?.employees.find((employee) => employee.id === employeeId),
     shift,
     shifts,
     signups,
@@ -478,47 +566,68 @@ export async function assignEmployee(
   const mirrored = await commitMutation();
   if (!mirrored.ok) return { ok: false, level: "block", warnings: [], reason: mirrored.reason };
   return { ok: true };
+  });
 }
 
-export async function unassignEmployee(
+/** Takes someone off a shift, whether they chose it or were put on it. */
+export function takeOffShift(
   shiftId: string,
   employeeId: string,
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
-  const denied = managerDenied();
-  if (denied) return denied;
-  const shift = getShiftById(shiftId);
-  if (!shift) return { ok: false, reason: "That shift is no longer available." };
-  if (shift.status !== "draft" && canUseFirestore()) {
-    const company = getActiveCompany();
-    const session = getBookingSession();
-    if (company && session?.role === "ADMIN" && session.companyId === company.id) {
-      const saved = await releaseAssignmentRemote(company.id, employeeId, shift.id);
-      if (!saved.ok) return saved;
+  return enqueue(async () => {
+    const denied = managerDenied();
+    if (denied) return denied;
+    const shift = getShiftById(shiftId);
+    if (!shift) return { ok: false, reason: "That shift is no longer available." };
+    if (isPublishedShift(shift) && isPastShift(shift, new Date(), businessZone())) {
+      return { ok: false, reason: "This shift has already finished." };
     }
-  }
-  shifts = shifts.map((item) =>
-    item.id === shiftId
-      ? {
-          ...item,
-          assigneeIds: (item.assigneeIds ?? []).filter((id) => id !== employeeId),
-        }
-      : item,
-  );
-  return commitMutation();
+    const released = await takeOff(shift, employeeId);
+    if (!released.ok) return released;
+    return commitMutation();
+  });
 }
 
-export async function publishWeek(
+/** Takes the person off every shift, erases their records and ends their access. */
+export function removeEmployee(
+  employeeId: string,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  return enqueue(async () => {
+    const denied = managerDenied();
+    if (denied) return denied;
+    return removeActiveEmployee(employeeId, () => {
+      const without = (ids?: string[] | null) => (ids ?? []).filter((id) => id !== employeeId);
+      signups.filter((signup) => signup.employeeId === employeeId).forEach(rememberRemoval);
+      shifts = shifts.map((shift) => ({
+        ...shift,
+        assigneeIds: without(shift.assigneeIds),
+        confirmedAssigneeIds: without(shift.confirmedAssigneeIds),
+      }));
+      signups = signups.filter((signup) => signup.employeeId !== employeeId);
+      hours = hours.filter((entry) => entry.employeeId !== employeeId);
+      return commitMutation();
+    });
+  });
+}
+
+export function publishWeek(
   weekStart: string,
 ): Promise<{ ok: true; published: number } | { ok: false; reason: string }> {
+  return enqueue(async () => {
   const denied = managerDenied();
   if (denied) return denied;
   const start = weekStartKey(weekStart);
-  const drafts = shifts.filter(
+  const weekDrafts = shifts.filter(
     (shift) => weekStartKey(shift.date) === start && shift.status === "draft",
   );
-  if (drafts.length === 0) {
+  if (weekDrafts.length === 0) {
     return { ok: false, reason: "This week has no draft shifts to publish." };
   }
+  const drafts = weekDrafts.filter((shift) => !isPastShift(shift, new Date(), businessZone()));
+  if (drafts.length === 0) {
+    return { ok: false, reason: "The drafts in this week are already over. Remove them or plan a later week." };
+  }
+  const draftIds = new Set(drafts.map((shift) => shift.id));
   if (canUseFirestore()) {
     const company = getActiveCompany();
     const session = getBookingSession();
@@ -541,7 +650,7 @@ export async function publishWeek(
   }
   let published = 0;
   shifts = shifts.map((shift) => {
-    if (weekStartKey(shift.date) !== start || shift.status !== "draft") return shift;
+    if (!draftIds.has(shift.id) || shift.status !== "draft") return shift;
     published += 1;
     return { ...shift, status: "published" };
   });
@@ -551,6 +660,7 @@ export async function publishWeek(
   const saved = await commitMutation();
   if (!saved.ok) return saved;
   return { ok: true, published };
+  });
 }
 
 export function copyPreviousWeek(
@@ -565,7 +675,13 @@ export function copyPreviousWeek(
     existing: shifts,
     createId: (index) => `shift_${Date.now()}_${index}`,
   });
-  if (result.created.length === 0) {
+  const upcoming = result.created.filter(
+    (shift) => !isPastShift(shift, new Date(), businessZone()),
+  );
+  if (result.created.length > 0 && upcoming.length === 0) {
+    return { ok: false, reason: "Those shifts would already be over. Open a later week and copy again." };
+  }
+  if (upcoming.length === 0) {
     return {
       ok: false,
       reason:
@@ -574,10 +690,10 @@ export function copyPreviousWeek(
           : "Last week has no shifts to copy.",
     };
   }
-  shifts = [...shifts, ...result.created];
+  shifts = [...shifts, ...upcoming];
   const saved = await commitMutation();
   if (!saved.ok) return saved;
-  return { ok: true, created: result.created.length, skipped: result.skipped };
+  return { ok: true, created: upcoming.length, skipped: result.skipped };
   });
 }
 
@@ -628,6 +744,10 @@ export async function selectShift(
   }
   if (listed) {
     const company = getActiveCompany();
+    const person = company?.employees.find((employee) => employee.id === employeeId);
+    if (!getSignupForShift(shiftId, employeeId) && !worksInArea(person, listed)) {
+      return { ok: false, reason: `This shift is for people who work in ${listed.area}. Ask your manager.` };
+    }
     const conflicts = assignmentConflicts({
       employeeId,
       shift: listed,
@@ -652,8 +772,14 @@ export async function selectShift(
   const actor = remoteActor(employeeId);
   if (actor && "error" in actor) return { ok: false, reason: actor.error };
   if (actor) {
+    // Finished shifts cannot overlap this one and must not use up the booking limit.
+    const upcomingIds = new Set(
+      shifts
+        .filter((item) => !isPastShift(item, new Date(), businessZone()))
+        .map((item) => item.id),
+    );
     const knownIds = signups
-      .filter((signup) => signup.employeeId === actor.employeeId)
+      .filter((signup) => signup.employeeId === actor.employeeId && upcomingIds.has(signup.shiftId))
       .map((signup) => signup.id);
     const result = await bookShiftRemote(
       actor.companyId,
@@ -680,7 +806,7 @@ export async function selectShift(
     memberEmployeeId: employeeId,
     shiftId,
     now: Date.now(),
-    opening: openingFromShift(shift, signupsForShift(signups, shiftId).length),
+    opening: openingFromShift(shift, signupsForShift(signups, shiftId).length, businessZone()),
     signupExists: Boolean(getSignupForShift(shiftId, employeeId)),
     held: localHeld(employeeId).filter((item) => item.shiftId !== shiftId),
   });
@@ -719,11 +845,9 @@ export async function leaveShift(
       knownId,
     );
     if (!result.ok) return result;
-    const stableId = signupDocumentId(employeeId, shiftId);
-    if (stableId) rememberRemoval(stableId);
     for (const signup of signups) {
       if (signup.shiftId === shiftId && signup.employeeId === employeeId) {
-        rememberRemoval(signup.id);
+        rememberRemoval(signup);
       }
     }
     signups = signups.filter(
@@ -741,13 +865,13 @@ export async function leaveShift(
     memberEmployeeId: employeeId,
     shiftId,
     now: Date.now(),
-    opening: openingFromShift(shift, signupsForShift(signups, shiftId).length),
+    opening: openingFromShift(shift, signupsForShift(signups, shiftId).length, businessZone()),
     signupExists: Boolean(getSignupForShift(shiftId, employeeId)),
   });
   if (!decision.ok) return { ok: false, reason: decision.reason };
   for (const signup of signups) {
     if (signup.shiftId === shiftId && signup.employeeId === employeeId) {
-      rememberRemoval(signup.id);
+      rememberRemoval(signup);
     }
   }
   signups = signups.filter(
@@ -766,6 +890,30 @@ export async function confirmShift(
 ): Promise<ShiftWriteResult> {
   const actor = remoteActor(employeeId);
   if (actor && "error" in actor) return { ok: false, reason: actor.error };
+  const planned = getShiftById(shiftId);
+  if (
+    planned &&
+    !getSignupForShift(shiftId, employeeId) &&
+    (planned.assigneeIds ?? []).includes(employeeId)
+  ) {
+    if (isPastShift(planned, new Date(), businessZone())) {
+      return { ok: false, reason: "This shift has already finished." };
+    }
+    if (actor) {
+      const saved = await confirmAssignmentRemote(actor.companyId, actor.employeeId, shiftId);
+      if (!saved.ok) return saved;
+    }
+    shifts = shifts.map((item) =>
+      item.id === shiftId
+        ? {
+            ...item,
+            confirmedAssigneeIds: [...new Set([...(item.confirmedAssigneeIds ?? []), employeeId])],
+          }
+        : item,
+    );
+    const mirrored = await commitMutation();
+    return mirrored.ok ? { ok: true, signup: null } : mirrored;
+  }
   if (actor) {
     const knownId = signups.find(
       (signup) => signup.shiftId === shiftId && signup.employeeId === actor.employeeId,
@@ -790,7 +938,7 @@ export async function confirmShift(
     ...localScope(employeeId),
     memberEmployeeId: employeeId,
     now: Date.now(),
-    opening: shift ? openingFromShift(shift, signupsForShift(signups, shiftId).length) : null,
+    opening: shift ? openingFromShift(shift, signupsForShift(signups, shiftId).length, businessZone()) : null,
     signup: existing ? storedSignup(existing) : null,
   });
   if (!decision.ok) return { ok: false, reason: decision.reason };
@@ -818,8 +966,10 @@ export function submitHours(
       return { ok: false, reason: "Enter hours after the shift ends." };
     }
 
-    const signup = getSignupForShift(input.shiftId, employeeId);
-    if (!signup) {
+    const onShift =
+      Boolean(getSignupForShift(input.shiftId, employeeId)) ||
+      (shift.assigneeIds ?? []).includes(employeeId);
+    if (!onShift) {
       return { ok: false, reason: "You were not on this shift." };
     }
     if (hoursForSignup(hours, input.shiftId, employeeId)) {
@@ -827,7 +977,8 @@ export function submitHours(
     }
 
     const entry: HoursEntry = {
-      id: `hours_${Date.now()}`,
+      // One fixed id per person and shift, so the same hours can never be sent twice.
+      id: signupDocumentId(employeeId, input.shiftId) ?? uniqueId("hours"),
       shiftId: input.shiftId,
       employeeId,
       startTime: input.startTime,
@@ -839,5 +990,52 @@ export function submitHours(
 
     hours = [...hours, entry];
     return commitMutation();
+  });
+}
+
+async function changeHours(
+  entry: HoursEntry,
+  change: HoursChange,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const updated: HoursEntry = { ...entry, ...change };
+  const session = getBookingSession();
+  if (canUseFirestore()) {
+    if (!session) return { ok: false, reason: "Sign in before changing hours." };
+    const saved = await changeHoursRemote(session.companyId, entry, change);
+    if (saved.ok) applySavedHours(updated);
+    return saved;
+  }
+  hours = hours.map((item) => (item.id === entry.id ? updated : item));
+  return commitMutation();
+}
+
+const HOURS_GONE = "These hours are no longer there.";
+
+/** `seen` is the entry on screen. The save is refused if the hours changed since. */
+export function editSentHours(
+  seen: HoursEntry,
+  input: { startTime: string; endTime: string; note?: string | null },
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  return enqueue(async () => {
+    if (!hours.some((item) => item.id === seen.id)) return { ok: false, reason: HOURS_GONE };
+    if (seen.employeeId !== getCurrentEmployeeId()) {
+      return { ok: false, reason: "You can only change your own hours." };
+    }
+    const prepared = prepareHoursEdit(seen, input, new Date().toISOString());
+    return prepared.ok ? changeHours(seen, prepared.change) : prepared;
+  });
+}
+
+/** Approves the entry on screen, with the times the manager settled on. */
+export function approveHours(
+  seen: HoursEntry,
+  input: { startTime: string; endTime: string; reviewNote?: string },
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  return enqueue(async () => {
+    const denied = managerDenied();
+    if (denied) return denied;
+    if (!hours.some((item) => item.id === seen.id)) return { ok: false, reason: HOURS_GONE };
+    const prepared = prepareHoursApproval(seen, input, new Date().toISOString());
+    return prepared.ok ? changeHours(seen, prepared.change) : prepared;
   });
 }

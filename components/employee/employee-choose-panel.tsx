@@ -6,6 +6,7 @@ import { ShiftCard, SpotsBadge } from "@/components/shifts/shift-card";
 import { ShiftCardList } from "@/components/shifts/shift-card-list";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { useBusinessTimeZone } from "@/hooks/use-business-timezone";
 import { useCompany } from "@/hooks/use-company";
 import { useCurrentEmployeeId } from "@/hooks/use-current-employee";
 import { useInitialLoading } from "@/hooks/use-initial-loading";
@@ -13,19 +14,28 @@ import { useSchedule } from "@/hooks/use-schedule";
 import { assignmentConflicts } from "@/lib/availability/conflicts";
 import { useShiftCommand } from "@/hooks/use-shift-command";
 import { groupByDay } from "@/lib/group-by-day";
-import { coverageForShift, isPublishedShift } from "@/lib/rota/week";
+import { coverageForShift, hasConfirmed, isPublishedShift, peopleOnShift } from "@/lib/rota/week";
 import { confirmShift, selectShift } from "@/lib/services/schedule";
+import { knownAreas, personAreaNames, shiftName, worksInArea } from "@/lib/shifts/areas";
 import { employeeHasOverlap, isUpcomingShift } from "@/lib/shift-utils";
 
 export function EmployeeChoosePanel() {
   const loading = useInitialLoading();
   const employeeId = useCurrentEmployeeId();
   const company = useCompany();
+  const timeZone = useBusinessTimeZone();
+  const now = new Date();
   const { shifts, signups } = useSchedule();
   const { pending, error, success, canRetry, run, retry } = useShiftCommand();
 
+  const me = company?.employees.find((employee) => employee.id === employeeId);
+  const myAreas = personAreaNames(me, knownAreas(company));
+
   const openShifts = shifts.filter(
-    (shift) => isPublishedShift(shift) && isUpcomingShift(shift),
+    (shift) =>
+      isPublishedShift(shift) &&
+      isUpcomingShift(shift, now, timeZone) &&
+      (worksInArea(me, shift) || peopleOnShift(shift, signups).includes(employeeId)),
   );
   const grouped = groupByDay(openShifts);
 
@@ -53,8 +63,12 @@ export function EmployeeChoosePanel() {
   return (
     <div>
       <PageHeader
-        title="Choose"
-        description="Tap a shift you can work. Then confirm you are coming."
+        title="Open shifts"
+        description={
+          myAreas
+            ? `You can pick shifts in ${myAreas}. Ask your manager if you work somewhere else too.`
+            : "Choose a shift you can work, then confirm you are coming."
+        }
       />
 
       <ShiftActionNotice
@@ -71,9 +85,6 @@ export function EmployeeChoosePanel() {
       >
         {grouped.map((group) => (
           <div key={group.label} className="grid gap-2">
-            <h3 className="text-xs font-medium tracking-wide text-zinc-500">
-              {group.label}
-            </h3>
             {group.items.map((shift) => {
               const remaining = coverageForShift(shift, signups).open;
               const planned = (shift.assigneeIds ?? []).includes(employeeId);
@@ -112,31 +123,26 @@ export function EmployeeChoosePanel() {
                   date={shift.date}
                   startTime={shift.startTime}
                   endTime={shift.endTime}
-                  label={shift.label}
+                  label={shiftName(shift)}
                   note={shift.note}
                   badges={
                     mine || planned ? (
                       <Badge
                         variant={
-                          mine?.status === "CONFIRMED" ? "confirmed" : "pending"
+                          hasConfirmed(shift, employeeId, signups) ? "confirmed" : "pending"
                         }
                       >
-                        {mine?.status === "CONFIRMED"
-                          ? "You're coming"
-                          : mine
-                            ? "You chose this"
-                            : "You're scheduled"}
+                        {hasConfirmed(shift, employeeId, signups) ? "You're coming" : "Not confirmed yet"}
                       </Badge>
                     ) : (
                       <SpotsBadge remaining={remaining} slots={shift.slots} />
                     )
                   }
                   actions={
-                    mine ? (
-                      mine.status !== "CONFIRMED" ? (
+                    mine || planned ? (
+                      !hasConfirmed(shift, employeeId, signups) ? (
                         <Button
-                          size="lg"
-                          className="w-full sm:w-auto"
+                          className="max-sm:w-full"
                           loading={pending === `confirm:${shift.id}`}
                           disabled={pending !== null}
                           onClick={() => handleConfirm(shift.id)}
@@ -144,28 +150,23 @@ export function EmployeeChoosePanel() {
                           I&apos;m coming
                         </Button>
                       ) : null
-                    ) : planned ? (
-                      <Button size="sm" disabled>
-                        Already planned
-                      </Button>
                     ) : blocked ? (
-                      <p className="text-xs text-amber-200">{asYou(blocked.reason)}</p>
+                      <p className="text-sm text-warn">{asYou(blocked.reason)}</p>
                     ) : remaining <= 0 ? (
-                      <Button size="sm" disabled>
+                      <Button size="sm" variant="secondary" disabled>
                         Full
                       </Button>
                     ) : overlap ? (
-                      <Button size="sm" disabled>
-                        Overlaps your other shift
+                      <Button size="sm" variant="secondary" disabled>
+                        Overlaps another shift
                       </Button>
                     ) : (
-                      <div className="grid gap-2">
+                      <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:max-w-md sm:justify-end">
                         {caution ? (
-                          <p className="text-xs text-amber-200">{asYou(caution.reason)}</p>
+                          <p className="text-sm text-warn">{asYou(caution.reason)}</p>
                         ) : null}
                         <Button
-                          size="lg"
-                          className="w-full sm:w-auto"
+                          className="max-sm:w-full"
                           loading={pending === `book:${shift.id}`}
                           disabled={pending !== null}
                           onClick={() => handleChoose(shift.id)}

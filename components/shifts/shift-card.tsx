@@ -1,5 +1,5 @@
 import { Badge } from "@/components/ui/badge";
-import { Card, CardContent, CardFooter } from "@/components/ui/card";
+import { shiftTone, toneBlock } from "@/lib/shift-tone";
 import { cn, formatDayLabel, formatTimeRange } from "@/lib/utils";
 
 type ShiftCardProps = {
@@ -11,9 +11,31 @@ type ShiftCardProps = {
   badges?: React.ReactNode;
   meta?: React.ReactNode;
   actions?: React.ReactNode;
-  muted?: boolean;
-  className?: string;
 };
+
+export function ShiftTime({
+  startTime,
+  endTime,
+  className,
+}: {
+  startTime: string;
+  endTime: string;
+  className?: string;
+}) {
+  return (
+    <div
+      className={cn(
+        "flex shrink-0 flex-col justify-center rounded-md px-3 py-2 text-center",
+        toneBlock[shiftTone(startTime)],
+        className,
+      )}
+    >
+      <span className="text-lg leading-tight font-bold">{startTime}</span>
+      <span className="text-sm leading-tight">{endTime}</span>
+      <span className="sr-only">{formatTimeRange(startTime, endTime)}</span>
+    </div>
+  );
+}
 
 export function ShiftCard({
   date,
@@ -24,41 +46,23 @@ export function ShiftCard({
   badges,
   meta,
   actions,
-  muted = false,
-  className,
 }: ShiftCardProps) {
   return (
-    <Card className={cn("overflow-hidden", muted && "opacity-70", className)}>
-      <div className="flex items-start justify-between gap-3 px-4 py-3.5">
-        <div className="min-w-0">
-          <p className="text-sm font-medium tracking-tight text-foreground">
-            {formatDayLabel(date)}
-          </p>
-          <p className="mt-0.5 text-xs text-zinc-400">
-            {label ? `${label} · ` : ""}
-            {formatTimeRange(startTime, endTime)}
-          </p>
-          {meta ? <div className="mt-1.5 text-xs text-zinc-500">{meta}</div> : null}
+    <article className="flex flex-col gap-3 rounded-lg border border-border bg-surface p-3 sm:flex-row sm:items-center sm:gap-4">
+      <div className="flex min-w-0 flex-1 items-start gap-3 sm:gap-4">
+        <ShiftTime startTime={startTime} endTime={endTime} className="w-20" />
+        <div className="min-w-0 flex-1 self-center">
+          <p className="font-bold tracking-tight text-foreground">{formatDayLabel(date)}</p>
+          {label ? <p className="text-sm text-muted">{label}</p> : null}
+          {meta ? <div className="mt-1 text-sm text-muted">{meta}</div> : null}
+          {note ? <p className="mt-1 text-sm leading-relaxed text-soft">{note}</p> : null}
         </div>
-        {badges ? (
-          <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
-            {badges}
-          </div>
-        ) : null}
+        {badges ? <div className="flex shrink-0 flex-wrap justify-end gap-1.5">{badges}</div> : null}
       </div>
-
-      {note ? (
-        <CardContent className="border-t border-border pt-3">
-          <p className="text-xs leading-relaxed text-zinc-500">{note}</p>
-        </CardContent>
-      ) : null}
-
       {actions ? (
-        <CardFooter className="justify-stretch gap-2 sm:justify-end [&>button]:flex-1 sm:[&>button]:flex-none">
-          {actions}
-        </CardFooter>
+        <div className="flex flex-wrap items-center gap-2 max-sm:[&>button]:flex-1">{actions}</div>
       ) : null}
-    </Card>
+    </article>
   );
 }
 
@@ -70,9 +74,7 @@ export function SpotsBadge({ remaining, slots }: { remaining: number; slots: num
   return (
     <Badge variant="default">
       {remaining} {remaining === 1 ? "spot" : "spots"} left
-      <span className="sr-only">
-        {` of ${slots}`}
-      </span>
+      <span className="sr-only">{` of ${slots}`}</span>
     </Badge>
   );
 }

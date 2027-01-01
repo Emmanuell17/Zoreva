@@ -66,10 +66,12 @@ export function geminiErrorKind(status: number, reason: string): GeminiApiError[
 }
 
 export function publicErrorMessage(error: unknown): string {
-  if (error instanceof GeminiConfigError) return error.message;
+  if (error instanceof GeminiConfigError) {
+    return "The Advisor is not available right now. Your shifts and hours are not affected.";
+  }
   if (error instanceof GeminiApiError) {
     if (error.kind === "invalid_credentials") {
-      return "Gemini rejected the server API key. Replace GEMINI_API_KEY and try again.";
+      return "The Advisor is not available right now. Your shifts and hours are not affected.";
     }
     if (error.kind === "busy") {
       const detail = error.message ? ` Google said: "${error.message.slice(0, 300)}"` : "";

@@ -4,6 +4,8 @@ import { useEffect } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { useAuth } from "@/components/auth/auth-provider";
 import { LoadingState } from "@/components/ui/loading-state";
+import { useCompany } from "@/hooks/use-company";
+import { useInitialLoading } from "@/hooks/use-initial-loading";
 import { ownerIdFromAuth, resolveAppPath } from "@/lib/company";
 import { homePathForRole } from "@/lib/firebase/auth";
 import type { Role } from "@/types";
@@ -14,6 +16,9 @@ type RequireAuthProps = {
 };
 
 export function RequireAuth({ children, allowedRole }: RequireAuthProps) {
+  const hydrating = useInitialLoading();
+  // Being removed from a team closes the company, and this must notice while the page is open.
+  useCompany();
   const router = useRouter();
   const pathname = usePathname();
   const { user, role, loading, configured, ready } = useAuth();
@@ -60,7 +65,8 @@ export function RequireAuth({ children, allowedRole }: RequireAuthProps) {
     user,
   ]);
 
-  if (!configured) {
+  // The saved company is only readable in the browser.
+  if (!configured && !hydrating) {
     if (needsCompanyRedirect && (allowedRole === "ADMIN" || pathname === "/setup")) {
       return (
         <div className="flex min-h-full flex-1 items-center justify-center">
@@ -71,7 +77,7 @@ export function RequireAuth({ children, allowedRole }: RequireAuthProps) {
     return <>{children}</>;
   }
 
-  if (loading || !ready || !user || roleMismatch || needsCompanyRedirect) {
+  if (hydrating || loading || !ready || !user || roleMismatch || needsCompanyRedirect) {
     return (
       <div className="flex min-h-full flex-1 items-center justify-center">
         <LoadingState label="Checking session…" />

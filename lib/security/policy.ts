@@ -267,6 +267,7 @@ export function privateCompanyPayload(company: Company): Record<string, unknown>
     joinCode: company.joinCode.toUpperCase().replace(/[^A-Z0-9]/g, ""),
     joinCodeExpiresAt: expiresAt,
     ...(company.timezone ? { timezone: company.timezone } : {}),
+    ...(company.venueType ? { venueType: company.venueType } : {}),
   };
 }
 
@@ -274,7 +275,14 @@ export function publishedSchedulePayload(company: Company): Record<string, unkno
   return {
     companyName: company.companyName,
     shiftTemplates: company.shiftTemplates,
-    shifts: company.shifts.filter((shift) => shift.status !== "draft"),
+    shifts: company.shifts
+      .filter((shift) => shift.status !== "draft")
+      .map((shift) => {
+        // Each person's own assignment record holds their confirmation.
+        const stored = { ...shift };
+        delete stored.confirmedAssigneeIds;
+        return stored;
+      }),
   };
 }
 
@@ -295,6 +303,8 @@ export function rosterPayload(employee: User, companyId: string): Record<string,
       typeof employee.createdAt === "string"
         ? employee.createdAt
         : new Date(employee.createdAt).toISOString(),
+    ...(employee.leftAt ? { leftAt: employee.leftAt } : {}),
+    ...(employee.areas?.length ? { areas: employee.areas } : {}),
   };
 }
 

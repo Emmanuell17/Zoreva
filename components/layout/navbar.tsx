@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { Wordmark } from "@/components/ui/wordmark";
 import { SignOutButton } from "@/components/auth/sign-out-button";
 import { NotificationDropdown } from "@/components/notifications/notification-dropdown";
 import { getPageTitle, type NavItem } from "@/lib/navigation";
@@ -21,21 +22,15 @@ export function Navbar({
   const title = getPageTitle(pathname, navItems);
 
   return (
-    <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-border bg-background px-4 pt-[env(safe-area-inset-top)] sm:px-6">
+    <header className="flex min-h-14 shrink-0 items-center justify-between gap-3 border-b border-border bg-surface px-4 pt-[env(safe-area-inset-top)] sm:px-6 md:border-b-0 md:bg-transparent">
       <div className="flex min-w-0 items-center gap-3">
         <Link
           href={homeHref}
-          className="shrink-0 font-mono text-sm font-semibold tracking-[0.18em] text-foreground uppercase md:hidden"
+          className="shrink-0 rounded-md md:hidden"
         >
-          Zoreva
+          <Wordmark />
         </Link>
-        <span
-          aria-hidden
-          className="hidden h-4 w-px shrink-0 bg-border max-md:block"
-        />
-        <h1 className="truncate text-sm font-medium tracking-tight text-foreground">
-          {title}
-        </h1>
+        <h1 className="sr-only">{title}</h1>
       </div>
       <div className="flex items-center gap-1">
         {showNotifications ? <NotificationDropdown /> : null}

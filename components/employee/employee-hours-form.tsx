@@ -4,7 +4,7 @@ import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Modal } from "@/components/ui/modal";
-import { submitHours } from "@/lib/services/schedule";
+import { editSentHours, submitHours } from "@/lib/services/schedule";
 import { formatDayLabel, formatTimeRange } from "@/lib/utils";
 import {
   hasFieldErrors,
@@ -12,29 +12,33 @@ import {
   validateTimeRange,
   type FieldErrors,
 } from "@/lib/validation";
-import type { Shift } from "@/types";
+import type { HoursEntry, Shift } from "@/types";
 
 type HoursFormProps = {
   shift: Shift | null;
+  /** Set when the person fixes hours they already sent. */
+  entry?: HoursEntry | null;
   onClose: () => void;
 };
 
-export function EmployeeHoursForm({ shift, onClose }: HoursFormProps) {
+export function EmployeeHoursForm({ shift, entry = null, onClose }: HoursFormProps) {
   if (!shift) return null;
-  return <HoursFormInner key={shift.id} shift={shift} onClose={onClose} />;
+  return <HoursFormInner key={shift.id} shift={shift} entry={entry} onClose={onClose} />;
 }
 
 function HoursFormInner({
   shift,
+  entry,
   onClose,
 }: {
   shift: Shift;
+  entry: HoursEntry | null;
   onClose: () => void;
 }) {
-  const [startTime, setStartTime] = useState(shift.startTime);
-  const [endTime, setEndTime] = useState(shift.endTime);
-  const [note, setNote] = useState("");
-  const [custom, setCustom] = useState(false);
+  const [startTime, setStartTime] = useState(entry?.startTime ?? shift.startTime);
+  const [endTime, setEndTime] = useState(entry?.endTime ?? shift.endTime);
+  const [note, setNote] = useState(entry?.note ?? "");
+  const [custom, setCustom] = useState(entry !== null);
   const [errors, setErrors] = useState<FieldErrors<"startTime" | "endTime" | "note">>({});
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -59,12 +63,10 @@ function HoursFormInner({
     setSubmitting(true);
     setError(null);
     try {
-      const result = await submitHours({
-        shiftId: shift.id,
-        startTime: nextStart,
-        endTime: nextEnd,
-        note,
-      });
+      const times = { startTime: nextStart, endTime: nextEnd, note };
+      const result = entry
+        ? await editSentHours(entry, times)
+        : await submitHours({ shiftId: shift.id, ...times });
       if (!result.ok) {
         setError(result.reason);
         return;
@@ -80,7 +82,7 @@ function HoursFormInner({
     <Modal
       open
       onClose={requestClose}
-      title="Enter hours"
+      title={entry ? "Change your hours" : "Enter hours"}
       description={`${formatDayLabel(shift.date)} · ${formatTimeRange(shift.startTime, shift.endTime)}`}
     >
       <div className="flex flex-col gap-4">
@@ -115,7 +117,7 @@ function HoursFormInner({
           </>
         ) : null}
 
-        {error ? <p className="text-xs text-red-400">{error}</p> : null}
+        {error ? <p className="text-xs text-danger">{error}</p> : null}
 
         <div className="flex flex-col gap-2">
           <Button
@@ -131,7 +133,7 @@ function HoursFormInner({
               ? "Save hours"
               : `Submit ${formatTimeRange(shift.startTime, shift.endTime)}`}
           </Button>
-          {custom ? (
+          {entry ? null : custom ? (
             <Button
               variant="ghost"
               disabled={submitting}

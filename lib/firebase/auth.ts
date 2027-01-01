@@ -1,7 +1,11 @@
 import {
   GoogleAuthProvider,
   browserPopupRedirectResolver,
+  deleteUser,
+  getIdTokenResult,
   getRedirectResult,
+  reauthenticateWithPopup,
+  reauthenticateWithRedirect,
   signInWithPopup,
   signInWithRedirect,
   signOut as firebaseSignOut,
@@ -173,6 +177,7 @@ export async function startGoogleSignIn(options?: {
 }): Promise<GoogleRedirectResult | null> {
   if (typeof window === "undefined") return null;
 
+  accountDeleted = false;
   storeSignInOptions(options);
   const auth = await readyAuth();
   const redirect = usesRedirectGoogleSignIn();
@@ -263,6 +268,50 @@ export async function signOut(): Promise<void> {
   await firebaseSignOut(auth);
 }
 
+/** Google accounts can only be deleted within five minutes of signing in. */
+const FRESH_SIGN_IN_SECONDS = 4 * 60;
+
+/**
+ * Call before deleting anything, so an account is never left half deleted.
+ * On phones this leaves the page. The person comes back to the same address.
+ */
+export async function confirmGoogleIdentity(user: User): Promise<"confirmed" | "leaving"> {
+  const token = await getIdTokenResult(user, true);
+  const age = (Date.parse(token.issuedAtTime) - Date.parse(token.authTime)) / 1000;
+  if (age < FRESH_SIGN_IN_SECONDS) return "confirmed";
+  if (!usesRedirectGoogleSignIn()) {
+    await reauthenticateWithPopup(user, googleProvider, browserPopupRedirectResolver);
+    return "confirmed";
+  }
+  assertSupportedSignInHost();
+  markAwaitingGoogleRedirect();
+  try {
+    await reauthenticateWithRedirect(user, googleProvider, browserPopupRedirectResolver);
+  } catch (error) {
+    cancelAwaitingGoogleRedirect();
+    throw error;
+  }
+  return "leaving";
+}
+
+let accountDeleted = false;
+
+export async function deleteGoogleAccount(user: User): Promise<void> {
+  accountDeleted = true;
+  try {
+    await deleteUser(user);
+  } catch (error) {
+    accountDeleted = false;
+    throw error;
+  }
+  clearStoredRole();
+}
+
+/** Lets the login page confirm the deletion. Lasts until the next sign-in or reload. */
+export function wasAccountDeleted(): boolean {
+  return accountDeleted;
+}
+
 export function parseRole(value: string | null | undefined): Role | null {
   if (value === "EMPLOYEE" || value === "ADMIN") return value;
   if (value === "MANAGER") return "ADMIN";
@@ -299,6 +348,8 @@ export function getAuthErrorMessage(error: unknown): string {
     case "auth/popup-closed-by-user":
     case "auth/cancelled-popup-request":
       return "Sign-in was cancelled.";
+    case "auth/user-mismatch":
+      return "That is a different Google account. Choose the one you use for Zoreva.";
     case "auth/popup-blocked":
       return "Pop-up was blocked. Allow pop-ups for this site and try again.";
     case "auth/network-request-failed":

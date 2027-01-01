@@ -44,7 +44,7 @@ function useNotifications() {
 
 export function NotificationDropdown() {
   const [open, setOpen] = useState(false);
-  const loading = useInitialLoading(300);
+  const loading = useInitialLoading();
   const notifications = useNotifications();
   const rootRef = useRef<HTMLDivElement>(null);
   const menuId = useId();
@@ -84,11 +84,11 @@ export function NotificationDropdown() {
         aria-expanded={open}
         aria-controls={menuId}
         onClick={() => setOpen((value) => !value)}
-        className="relative inline-flex h-8 w-8 items-center justify-center rounded-md text-zinc-400 transition-colors hover:bg-zinc-900 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-500"
+        className="relative inline-flex h-8 w-8 items-center justify-center rounded-md text-muted transition-colors hover:bg-raised hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-night"
       >
         <BellIcon className="h-4 w-4" />
         {unreadCount > 0 ? (
-          <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-zinc-100" />
+          <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-muted" />
         ) : null}
       </button>
 
@@ -103,7 +103,7 @@ export function NotificationDropdown() {
               <p className="text-sm font-medium tracking-tight text-foreground">
                 Reminders
               </p>
-              <p className="mt-0.5 text-xs text-zinc-500">
+              <p className="mt-0.5 text-xs text-muted">
                 {unreadCount > 0
                   ? `${unreadCount} unread`
                   : "You're all caught up"}
@@ -150,8 +150,8 @@ export function NotificationDropdown() {
                         setOpen(false);
                       }}
                       className={cn(
-                        "block px-3 py-3 transition-colors hover:bg-zinc-900/60",
-                        !notification.read && "bg-zinc-950/50",
+                        "block px-3 py-3 transition-colors hover:bg-raised",
+                        !notification.read && "bg-surface",
                       )}
                     >
                       <div className="flex items-start justify-between gap-3">
@@ -159,13 +159,13 @@ export function NotificationDropdown() {
                           {notification.title}
                         </p>
                         {!notification.read ? (
-                          <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-zinc-200" />
+                          <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-muted" />
                         ) : null}
                       </div>
-                      <p className="mt-1 text-xs leading-relaxed text-zinc-400">
+                      <p className="mt-1 text-xs leading-relaxed text-muted">
                         {notification.body}
                       </p>
-                      <p className="mt-2 text-xs text-zinc-600">
+                      <p className="mt-2 text-xs text-muted">
                         {formatNotificationTime(notification.createdAt)}
                       </p>
                     </Link>
@@ -179,7 +179,7 @@ export function NotificationDropdown() {
             <Link
               href="/employee/reminders"
               onClick={() => setOpen(false)}
-              className="block rounded-md px-2 py-1.5 text-center text-xs text-zinc-400 transition-colors hover:bg-zinc-900 hover:text-foreground"
+              className="block rounded-md px-2 py-1.5 text-center text-xs text-muted transition-colors hover:bg-raised hover:text-foreground"
             >
               View all reminders
             </Link>

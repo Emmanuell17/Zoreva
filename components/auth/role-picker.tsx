@@ -26,7 +26,7 @@ export function RolePicker({ value, onChange }: RolePickerProps) {
 
   return (
     <fieldset className="flex flex-col gap-2 text-left">
-      <legend className="text-xs font-medium text-zinc-400">I am a</legend>
+      <legend className="text-xs font-medium text-muted">I am a</legend>
       <div className="grid grid-cols-2 gap-2">
         {signInRoles.map((option) => {
           const isSelected = value === option.value;
@@ -40,8 +40,8 @@ export function RolePicker({ value, onChange }: RolePickerProps) {
               className={cn(
                 "rounded-md border px-3 py-2.5 text-sm font-medium transition-colors",
                 isSelected
-                  ? "border-zinc-500 bg-zinc-900 text-foreground"
-                  : "border-border text-zinc-400 hover:border-zinc-700 hover:text-foreground",
+                  ? "border-foreground bg-raised text-foreground"
+                  : "border-border text-muted hover:border-muted hover:text-foreground",
               )}
             >
               {option.label}
@@ -50,7 +50,7 @@ export function RolePicker({ value, onChange }: RolePickerProps) {
         })}
       </div>
       {selected ? (
-        <p className="text-xs text-zinc-500">{selected.description}</p>
+        <p className="text-xs text-muted">{selected.description}</p>
       ) : null}
     </fieldset>
   );

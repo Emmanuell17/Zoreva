@@ -162,8 +162,8 @@ export function AdminAdvisorPanel() {
   return (
     <div className="flex flex-col gap-6">
       <PageHeader
-        title="Operations advisor"
-        description="Drop in a roster or hours export. Zoreva checks the rows immediately. Gemini adds advisory findings and does not change the schedule."
+        title="Advisor"
+        description="Upload a roster or hours file to find gaps and mistakes. Your schedule is never changed."
         actions={<ConnectionPill state={connection} />}
       />
 
@@ -180,10 +180,10 @@ export function AdminAdvisorPanel() {
             if (busy) return;
             chooseFile(event.dataTransfer.files?.[0] ?? null);
           }}
-          className={`group relative flex min-h-52 cursor-pointer flex-col justify-between overflow-hidden rounded-2xl border bg-surface p-5 text-left transition-colors ${
+          className={`group relative flex min-h-52 cursor-pointer flex-col justify-between overflow-hidden rounded-lg border bg-surface p-5 text-left transition-colors ${
             dragOver
-              ? "border-foreground/70 bg-zinc-900"
-              : "border-border hover:border-zinc-500"
+              ? "border-foreground/70 bg-raised"
+              : "border-border hover:border-muted"
           } ${busy ? "cursor-progress" : ""}`}
         >
           <input
@@ -196,29 +196,29 @@ export function AdminAdvisorPanel() {
             onChange={(event) => chooseFile(event.target.files?.[0] ?? null)}
           />
           <div>
-            <p className="text-[11px] font-medium tracking-[0.16em] text-zinc-500 uppercase">
+            <p className="text-sm font-medium text-muted">
               Workforce file
             </p>
             <p className="mt-3 max-w-md text-lg font-medium tracking-tight text-foreground">
               {file ? file.name : "Drop a CSV or Excel file"}
             </p>
-            <p className="mt-1.5 text-sm text-zinc-500">
+            <p className="mt-1.5 text-sm text-muted">
               {file
                 ? formatBytes(file.size)
-                : "Up to 5 MB. Samples live in docs/samples."}
+                : "Up to 5 MB."}
             </p>
           </div>
           <div className="mt-8 flex items-center justify-between gap-3">
-            <span className="text-xs text-zinc-500">
-              {dragOver ? "Release to attach" : "Click or drag to replace"}
+            <span className="text-xs text-muted">
+              {dragOver ? "Release to attach" : file ? "Click or drag to replace" : "Click to choose, or drag it here"}
             </span>
-            <span className="rounded-full border border-border px-2.5 py-1 text-[11px] text-zinc-400">
+            <span className="rounded-full border border-border px-2.5 py-1 text-[11px] text-muted">
               CSV · XLSX
             </span>
           </div>
         </label>
 
-        <Card className="rounded-2xl">
+        <Card className="rounded-lg">
           <CardHeader>
             <CardTitle>What happens next</CardTitle>
             <CardDescription>
@@ -226,12 +226,12 @@ export function AdminAdvisorPanel() {
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-4">
-            <ol className="flex flex-col gap-3 text-sm text-zinc-300">
+            <ol className="flex flex-col gap-3 text-sm text-soft">
               <Step n="1" title="Read the sheet" detail="Missing fields, bad rows, and staffing gaps." />
               <Step n="2" title="Ask Gemini" detail="The same file, checked again as advice." />
               <Step n="3" title="Leave the schedule alone" detail="Nothing here books, edits, or deletes a shift." />
             </ol>
-            {error ? <p className="text-xs leading-relaxed text-red-300">{error}</p> : null}
+            {error ? <p className="text-xs leading-relaxed text-danger">{error}</p> : null}
             <div className="flex flex-wrap gap-2">
               <Button type="submit" size="sm" loading={submitting} disabled={busy || !file}>
                 Analyze file
@@ -259,39 +259,33 @@ export function AdminAdvisorPanel() {
       {connection.tone === "warn" ? (
         <p
           role="status"
-          className="rounded-2xl border border-amber-900/70 bg-amber-950/40 px-4 py-3 text-sm leading-relaxed text-amber-100"
+          className="rounded-lg border border-warn/30 bg-warn-soft px-4 py-3 text-sm leading-relaxed text-warn"
         >
           {connection.detail}
         </p>
       ) : null}
 
-      {!job ? (
-        <div className="grid gap-3 sm:grid-cols-3">
-          <Hint title="Missing" detail="Blank names, roles, or hours the sheet should already have." />
-          <Hint title="Inconsistent" detail="Rows that disagree with each other or with a shift." />
-          <Hint title="Staffing" detail="Coverage that looks thin before anyone is booked." />
-        </div>
-      ) : (
+      {job ? (
         <div className="flex flex-col gap-4">
-          <section className="flex flex-col gap-4 rounded-2xl border border-border bg-surface p-4 sm:p-5">
+          <section className="flex flex-col gap-4 rounded-lg border border-border bg-surface p-4 sm:p-5">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="min-w-0">
                 <p className="truncate text-sm font-medium text-foreground">{job.filename}</p>
-                <p className="mt-1 text-sm text-zinc-400">{job.progress}</p>
+                <p className="mt-1 text-sm text-muted">{job.progress}</p>
               </div>
               <Badge variant={statusCopy(job).variant}>{statusCopy(job).label}</Badge>
             </div>
             {job.error ? (
               <div
                 role="status"
-                className="rounded-xl border border-amber-900/70 bg-amber-950/35 px-4 py-3"
+                className="rounded-md border border-warn/30 bg-warn-soft px-4 py-3"
               >
-                <p className="text-sm font-medium text-amber-100">
+                <p className="text-sm font-medium text-warn">
                   {isBusyMessage(job.error)
                     ? "Gemini is busy right now"
                     : "The advisory pass did not finish"}
                 </p>
-                <p className="mt-1 text-sm leading-relaxed text-amber-100/80">{job.error}</p>
+                <p className="mt-1 text-sm leading-relaxed text-warn">{job.error}</p>
               </div>
             ) : null}
           </section>
@@ -334,7 +328,7 @@ export function AdminAdvisorPanel() {
             ) : null}
           </div>
         </div>
-      )}
+      ) : null}
     </div>
   );
 }
@@ -373,12 +367,12 @@ function ConnectionPill({
 }) {
   const dot =
     state.tone === "ok"
-      ? "bg-emerald-400"
+      ? "bg-ok"
       : state.tone === "warn"
-        ? "bg-amber-400"
-        : "bg-zinc-500";
+        ? "bg-warn"
+        : "bg-muted";
   return (
-    <span className="inline-flex items-center gap-2 rounded-full border border-border bg-surface px-3 py-1.5 text-xs text-zinc-300">
+    <span className="inline-flex items-center gap-2 rounded-full border border-border bg-surface px-3 py-1.5 text-xs text-soft">
       <span className={`size-1.5 rounded-full ${dot}`} />
       {state.label}
     </span>
@@ -388,23 +382,14 @@ function ConnectionPill({
 function Step({ n, title, detail }: { n: string; title: string; detail: string }) {
   return (
     <li className="flex gap-3">
-      <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full border border-border text-[10px] text-zinc-400">
+      <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full border border-border text-[10px] text-muted">
         {n}
       </span>
       <span>
         <span className="block text-sm text-foreground">{title}</span>
-        <span className="block text-xs leading-relaxed text-zinc-500">{detail}</span>
+        <span className="block text-xs leading-relaxed text-muted">{detail}</span>
       </span>
     </li>
-  );
-}
-
-function Hint({ title, detail }: { title: string; detail: string }) {
-  return (
-    <div className="rounded-2xl border border-border bg-surface px-4 py-4">
-      <p className="text-sm font-medium text-foreground">{title}</p>
-      <p className="mt-1 text-xs leading-relaxed text-zinc-500">{detail}</p>
-    </div>
   );
 }
 
@@ -420,13 +405,13 @@ function FindingsCard({
   groups: Array<{ title: string; items: string[] }>;
 }) {
   return (
-    <Card className="rounded-2xl">
+    <Card className="rounded-lg">
       <CardHeader>
         <CardTitle>{title}</CardTitle>
         <CardDescription>{description}</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
-        {summary ? <p className="text-sm leading-relaxed text-zinc-200">{summary}</p> : null}
+        {summary ? <p className="text-sm leading-relaxed text-soft">{summary}</p> : null}
         {groups.map((group) => (
           <FindingList key={group.title} title={group.title} items={group.items} />
         ))}
@@ -452,17 +437,17 @@ function FindingList({ title, items }: { title: string; items: string[] }) {
   return (
     <div>
       <div className="flex items-center justify-between gap-3">
-        <p className="text-[11px] font-medium tracking-[0.14em] text-zinc-500 uppercase">{title}</p>
-        <p className="text-[11px] text-zinc-600">{items.length}</p>
+        <p className="text-sm font-medium text-muted">{title}</p>
+        <p className="text-[11px] text-muted">{items.length}</p>
       </div>
       {items.length === 0 ? (
-        <p className="mt-1.5 text-xs text-zinc-600">None found.</p>
+        <p className="mt-1.5 text-xs text-muted">None found.</p>
       ) : (
         <ul className="mt-1.5 space-y-1.5">
           {items.map((item) => (
             <li
               key={item}
-              className="rounded-lg border border-border/80 bg-background/40 px-3 py-2 text-xs leading-relaxed text-zinc-300"
+              className="rounded-lg border border-border/80 bg-background/40 px-3 py-2 text-xs leading-relaxed text-soft"
             >
               {item}
             </li>

@@ -1,13 +1,15 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { User } from "firebase/auth";
 import { useAuth } from "@/components/auth/auth-provider";
+import { DeleteAccount } from "@/components/auth/delete-account";
 import { GoogleSignInButton } from "@/components/auth/google-sign-in-button";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Notice } from "@/components/ui/notice";
 import {
   clearPendingJoinCode,
   formatJoinCode,
@@ -18,6 +20,7 @@ import {
   peekPendingJoinCode,
   storePendingJoinCode,
 } from "@/lib/company";
+import { getFormerCompanyName, subscribeCompany } from "@/lib/company/store";
 import {
   getAuthErrorMessage,
   recentGoogleRedirectAttempt,
@@ -64,6 +67,7 @@ export function JoinCompanyForm({ initialCode = "" }: JoinCompanyFormProps) {
   const startGoogleJoinRef = useRef<() => Promise<void>>(async () => {});
 
   const signedIn = Boolean(configured && user);
+  const formerCompany = useSyncExternalStore(subscribeCompany, getFormerCompanyName, () => null);
   const isManager = role === "ADMIN";
 
   async function completeJoin(nextCode = code, account: User | null = user) {
@@ -202,11 +206,16 @@ export function JoinCompanyForm({ initialCode = "" }: JoinCompanyFormProps) {
 
   return (
     <div>
+      {formerCompany && signedIn ? (
+        <Notice tone="warning">
+          You are no longer on the team at {formerCompany}. Ask your manager if this is a mistake.
+        </Notice>
+      ) : null}
       <div className="text-center">
-        <h1 className="text-lg font-medium tracking-tight text-foreground">
+        <h1 className="text-2xl font-extrabold tracking-tight text-foreground">
           Join your team
         </h1>
-        <p className="mt-2 text-sm text-zinc-400">
+        <p className="mt-2 text-sm text-muted">
           Enter the code your manager shared, or open their invite link.
         </p>
       </div>
@@ -234,7 +243,7 @@ export function JoinCompanyForm({ initialCode = "" }: JoinCompanyFormProps) {
           </Button>
         ) : isManager ? (
           <div className="grid gap-3">
-            <p className="text-xs text-amber-400">
+            <p className="text-xs text-warn">
               You are signed in as a manager. Sign out to join a company as an
               employee.
             </p>
@@ -258,19 +267,21 @@ export function JoinCompanyForm({ initialCode = "" }: JoinCompanyFormProps) {
         )}
 
         {redirectError ? (
-          <p className="text-xs text-red-400">{redirectError}</p>
+          <p className="text-xs text-danger">{redirectError}</p>
         ) : null}
       </form>
 
-      <p className="mt-6 text-center text-sm text-zinc-500">
+      <p className="mt-6 text-center text-sm text-muted">
         Starting your own company?{" "}
         <Link
           href="/register"
-          className="text-zinc-300 underline-offset-4 hover:text-foreground hover:underline"
+          className="text-soft underline-offset-4 hover:text-foreground hover:underline"
         >
           Create an account
         </Link>
       </p>
+
+      {signedIn && !isManager ? <DeleteAccount /> : null}
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -15,6 +16,7 @@ import {
 } from "firebase/firestore";
 import { canUseFirestore, getFirebaseFirestore } from "@/lib/firebase/firestore";
 import { normalizeEmail } from "@/lib/company/email";
+import { accountIdForEmployee, withoutDeparted } from "@/lib/company/membership";
 import { normalizeJoinCode } from "@/lib/company/join-code";
 import {
   joinCodeIsCurrent,
@@ -23,7 +25,9 @@ import {
   publishedSchedulePayload,
   rosterPayload,
 } from "@/lib/security/policy";
+import type { HoursChange } from "@/lib/hours/review";
 import { mergeRota } from "@/lib/rota/week";
+import { isPastShift } from "@/lib/shift-utils";
 import { civilInterval } from "@/lib/time/interval";
 import { DEFAULT_BUSINESS_TIMEZONE } from "@/lib/time/zoned";
 import {
@@ -35,6 +39,7 @@ import {
   openingWrite,
   readOpening,
   signupDocumentId,
+  MAX_CLAIMED_SHIFTS,
   MAX_TRACKED_SHIFTS,
   type BookedSignup,
   type HeldShift,
@@ -176,6 +181,8 @@ export async function loadCompanyIdForJoinCodeRemote(code: string): Promise<stri
     }
     return typeof data.companyId === "string" ? data.companyId : null;
   } catch (error) {
+    // The rules answer the same way for a code that is wrong, replaced or expired.
+    if (isPermissionDenied(error)) return null;
     failRead(error, "Could not check that code. Check your connection and try again.");
   }
 }
@@ -188,6 +195,10 @@ function userFromRoster(data: Record<string, unknown>, email = ""): User {
     role: "EMPLOYEE",
     companyId: asString(data.companyId),
     createdAt: asString(data.createdAt, new Date().toISOString()),
+    ...(asString(data.leftAt) ? { leftAt: asString(data.leftAt) } : {}),
+    ...(Array.isArray(data.areas)
+      ? { areas: data.areas.filter((area): area is string => typeof area === "string") }
+      : {}),
   };
 }
 
@@ -210,8 +221,12 @@ function hoursFromDoc(id: string, data: Record<string, unknown>): HoursEntry {
     startTime: asString(data.startTime),
     endTime: asString(data.endTime),
     note: typeof data.note === "string" && data.note ? data.note : null,
-    status: "SUBMITTED",
+    status: data.status === "APPROVED" ? "APPROVED" : "SUBMITTED",
     submittedAt: asString(data.submittedAt, new Date().toISOString()),
+    sentStartTime: asString(data.sentStartTime) || null,
+    sentEndTime: asString(data.sentEndTime) || null,
+    reviewNote: asString(data.reviewNote) || null,
+    reviewedAt: asString(data.reviewedAt) || null,
   };
 }
 
@@ -375,37 +390,43 @@ export type ManagerLoad = {
   legacy: boolean;
 };
 
-function applyAssignmentDocs(
-  shifts: Shift[],
-  assignments: { shiftId: string; employeeId: string }[],
-): Shift[] {
-  const byShift = new Map<string, string[]>();
+type AssignmentRecord = { shiftId: string; employeeId: string; confirmed: boolean };
+
+function assignmentFromDoc(value: unknown): AssignmentRecord[] {
+  const data = asRecord(value);
+  const shiftId = asString(data.shiftId);
+  const employeeId = asString(data.employeeId);
+  if (!shiftId || !employeeId) return [];
+  return [{ shiftId, employeeId, confirmed: asString(data.confirmedAt) !== "" }];
+}
+
+function applyAssignmentDocs(shifts: Shift[], assignments: AssignmentRecord[]): Shift[] {
+  const byShift = new Map<string, AssignmentRecord[]>();
   for (const item of assignments) {
     const list = byShift.get(item.shiftId) ?? [];
-    if (!list.includes(item.employeeId)) list.push(item.employeeId);
+    if (!list.some((saved) => saved.employeeId === item.employeeId)) list.push(item);
     byShift.set(item.shiftId, list);
   }
   if (byShift.size === 0) return shifts;
   return shifts.map((shift) => {
     const saved = byShift.get(shift.id);
     if (!saved) return shift;
-    return { ...shift, assigneeIds: saved };
+    return {
+      ...shift,
+      assigneeIds: saved.map((item) => item.employeeId),
+      confirmedAssigneeIds: saved.filter((item) => item.confirmed).map((item) => item.employeeId),
+    };
   });
 }
 
 async function readAssignments(
   companyId: string,
-): Promise<{ shiftId: string; employeeId: string }[]> {
+): Promise<AssignmentRecord[]> {
   try {
     const snap = await getDocs(
       collection(getFirebaseFirestore(), "companies", companyId, "assignments"),
     );
-    return snap.docs.flatMap((item) => {
-      const data = asRecord(item.data());
-      const shiftId = asString(data.shiftId);
-      const employeeId = asString(data.employeeId);
-      return shiftId && employeeId ? [{ shiftId, employeeId }] : [];
-    });
+    return snap.docs.flatMap((item) => assignmentFromDoc(item.data()));
   } catch (error) {
     failRead(error);
   }
@@ -422,7 +443,7 @@ function companyFromParts(input: {
   availability?: AvailabilityWindow[];
   timeOff?: TimeOffRequest[];
   legacyEmployees?: User[];
-  assignments?: { shiftId: string; employeeId: string }[];
+  assignments?: AssignmentRecord[];
 }): Company {
   const profile = input.profile ?? {};
   const schedule = input.schedule ?? {};
@@ -440,7 +461,11 @@ function companyFromParts(input: {
     shiftTemplates: asTemplates(schedule.shiftTemplates ?? profile.shiftTemplates),
     employees,
     shifts: applyAssignmentDocs(
-      mergeRota(asShifts(schedule.shifts ?? profile.shifts), input.draftShifts ?? []),
+      // Saved assignments are added after this, so finished shifts keep who worked them.
+      withoutDeparted(
+        mergeRota(asShifts(schedule.shifts ?? profile.shifts), input.draftShifts ?? []),
+        employees,
+      ),
       input.assignments ?? [],
     ),
     signups: input.signups,
@@ -449,6 +474,7 @@ function companyFromParts(input: {
     timeOff: input.timeOff ?? [],
     setupCompletedAt: asString(profile.setupCompletedAt, new Date().toISOString()),
     ...(asString(profile.timezone) ? { timezone: asString(profile.timezone) } : {}),
+    ...(asString(profile.venueType) ? { venueType: asString(profile.venueType) } : {}),
   };
 }
 
@@ -469,11 +495,13 @@ export async function loadManagerCompanyRemote(
     let hoursSnap: Awaited<ReturnType<typeof getDocs>> | null = null;
     let directorySnap: Awaited<ReturnType<typeof getDocs>> | null = null;
     try {
-      scheduleSnap = await getDoc(doc(db, "companies", companyId, "published", "schedule"));
-      rosterSnap = await getDocs(collection(db, "companies", companyId, "roster"));
-      signupSnap = await getDocs(collection(db, "companies", companyId, "signups"));
-      hoursSnap = await getDocs(collection(db, "companies", companyId, "hours"));
-      directorySnap = await getDocs(collection(db, "companies", companyId, "directory"));
+      [scheduleSnap, rosterSnap, signupSnap, hoursSnap, directorySnap] = await Promise.all([
+        getDoc(doc(db, "companies", companyId, "published", "schedule")),
+        getDocs(collection(db, "companies", companyId, "roster")),
+        getDocs(collection(db, "companies", companyId, "signups")),
+        getDocs(collection(db, "companies", companyId, "hours")),
+        getDocs(collection(db, "companies", companyId, "directory")),
+      ]);
     } catch (error) {
       // Membership may not exist yet. The owner can still read the company document.
       // A network failure is not an empty team.
@@ -504,7 +532,7 @@ export async function loadManagerCompanyRemote(
     }
 
     let staffing = { availability: [] as AvailabilityWindow[], timeOff: [] as TimeOffRequest[] };
-    let assignments: { shiftId: string; employeeId: string }[] = [];
+    let assignments: AssignmentRecord[] = [];
     try {
       staffing = await readStaffing(companyId);
       assignments = await readAssignments(companyId);
@@ -619,7 +647,7 @@ export async function createManagerWorkspaceRemote(
   await writeRoster(company);
   await syncShiftOpeningsRemote(
     company.id,
-    company.shifts.filter((shift) => shift.status !== "draft"),
+    bookableShifts(company),
     company.signups,
     company.timezone,
   );
@@ -671,11 +699,19 @@ export async function migrateManagerWorkspaceRemote(
   }
   await syncShiftOpeningsRemote(
     company.id,
-    company.shifts.filter((shift) => shift.status !== "draft"),
+    bookableShifts(company),
     company.signups,
     company.timezone,
   );
   await saveDraftRotaRemote(company);
+}
+
+/** A finished shift can no longer be booked, so its opening does not need another write. */
+function bookableShifts(company: Company): Shift[] {
+  const now = new Date();
+  return company.shifts.filter(
+    (shift) => shift.status !== "draft" && !isPastShift(shift, now, company.timezone),
+  );
 }
 
 async function saveDraftRotaRemote(company: Company, failOnError = false): Promise<void> {
@@ -724,7 +760,7 @@ export async function updatePublishedScheduleRemote(company: Company): Promise<v
   );
   await syncShiftOpeningsRemote(
     company.id,
-    company.shifts.filter((shift) => shift.status !== "draft"),
+    bookableShifts(company),
     company.signups,
     company.timezone,
     { fail: true },
@@ -782,6 +818,15 @@ export async function deleteCompanyRemote(input: {
   const db = getFirebaseFirestore();
   const companyRef = doc(db, "companies", input.companyId);
   await updateDoc(companyRef, { closingAt: Date.now() });
+
+  // End everyone's access here. People who never open Zoreva again would keep a stale link.
+  const team = await getDocs(collection(db, "companies", input.companyId, "roster"));
+  await deleteRefs(
+    team.docs.flatMap((item) => {
+      const uid = accountIdForEmployee(item.id, input.companyId);
+      return uid ? [doc(db, "joinReceipts", uid), doc(db, "memberships", uid)] : [];
+    }),
+  );
 
   for (const name of COMPANY_COLLECTIONS) {
     const snap = await getDocs(collection(db, "companies", input.companyId, name));
@@ -896,7 +941,7 @@ export async function joinCompanyRemote(input: {
   const companyId = await readForJoin(() => loadCompanyIdForJoinCodeRemote(code));
   if (!companyId) {
     throw new JoinFailed(
-      "That code was not found. Check it with your manager, or ask them to open Zoreva if they just created it.",
+      "That code was not found. Ask your manager for the current code or invite link.",
     );
   }
 
@@ -914,19 +959,25 @@ export async function joinCompanyRemote(input: {
     code,
     createdAt: Date.now(),
   });
-  batch.set(doc(db, "companies", companyId, "roster", employeeId), {
-    id: employeeId,
-    name: input.name.trim().slice(0, 80) || "Employee",
-    role: "EMPLOYEE",
-    companyId,
-    createdAt: new Date().toISOString(),
-  });
+  // Merging keeps the areas the manager set for someone who left and joins again.
+  batch.set(
+    doc(db, "companies", companyId, "roster", employeeId),
+    {
+      id: employeeId,
+      name: input.name.trim().slice(0, 80) || "Employee",
+      role: "EMPLOYEE",
+      companyId,
+      createdAt: new Date().toISOString(),
+      leftAt: deleteField(),
+    },
+    { merge: true },
+  );
   try {
     await batch.commit();
   } catch (error) {
     if (isPermissionDenied(error)) {
       throw new JoinFailed(
-        "That code was not found. Check it with your manager, or ask them to open Zoreva if they just created it.",
+        "That code was not found. Ask your manager for the current code or invite link.",
       );
     }
     throw new JoinFailed("Could not join right now. Check your connection and try again.");
@@ -944,6 +995,159 @@ export async function joinCompanyRemote(input: {
   return { companyId, employeeId };
 }
 
+async function refsForEmployee(companyId: string, name: string, employeeId: string) {
+  const snap = await getDocs(
+    query(
+      collection(getFirebaseFirestore(), "companies", companyId, name),
+      where("employeeId", "==", employeeId),
+    ),
+  );
+  return snap.docs;
+}
+
+/** Shifts that have not finished. Their spots must open up again when someone leaves. */
+async function stillRunning(companyId: string, shiftIds: string[]): Promise<Set<string>> {
+  const db = getFirebaseFirestore();
+  const running = new Set<string>();
+  await Promise.all(
+    [...new Set(shiftIds)].map(async (shiftId) => {
+      const snap = await getDoc(doc(db, "companies", companyId, "openings", shiftId));
+      const opening = readOpening(shiftId, snap.exists() ? asRecord(snap.data()) : null);
+      if (opening && opening.endAt > Date.now()) running.add(shiftId);
+    }),
+  );
+  return running;
+}
+
+/**
+ * The manager removes someone. Access ends first and the team code changes in the
+ * same write, so the person cannot book or rejoin while their records are erased.
+ * The roster entry stays until finishRemovalRemote, so a failed removal can be repeated.
+ */
+export async function removeEmployeeRemote(input: {
+  companyId: string;
+  employeeId: string;
+  alreadyLeft: boolean;
+  joinCode: { current: string; next: string; nextExpiresAt: number };
+}): Promise<void> {
+  if (!canUseFirestore()) return;
+  const db = getFirebaseFirestore();
+  const { companyId, employeeId } = input;
+  const uid = accountIdForEmployee(employeeId, companyId);
+
+  if (!input.alreadyLeft) {
+    const batch = writeBatch(db);
+    if (uid) {
+      batch.delete(doc(db, "memberships", uid));
+      batch.delete(doc(db, "joinReceipts", uid));
+    }
+    batch.update(doc(db, "companies", companyId, "roster", employeeId), {
+      leftAt: new Date().toISOString(),
+    });
+    batch.update(doc(db, "companies", companyId), {
+      joinCode: input.joinCode.next,
+      joinCodeExpiresAt: input.joinCode.nextExpiresAt,
+    });
+    batch.set(doc(db, "joinCodes", input.joinCode.next), {
+      companyId,
+      expiresAt: input.joinCode.nextExpiresAt,
+    });
+    const current = normalizeJoinCode(input.joinCode.current);
+    if (current.length >= 10) batch.delete(doc(db, "joinCodes", current));
+    await batch.commit();
+  }
+
+  const chosen = (await refsForEmployee(companyId, "signups", employeeId)).map((item) =>
+    signupFromDoc(item.id, asRecord(item.data())),
+  );
+  const running = await stillRunning(companyId, chosen.map((signup) => signup.shiftId));
+  for (const signup of chosen) {
+    if (!running.has(signup.shiftId)) continue;
+    const released = await removeSignupRemote(companyId, signup);
+    if (!released.ok) throw new Error(released.reason);
+  }
+  for (const name of ["signups", "assignments", "hours", "availability", "timeOff"]) {
+    await deleteRefs((await refsForEmployee(companyId, name, employeeId)).map((item) => item.ref));
+  }
+  await deleteRefs([
+    doc(db, "companies", companyId, "claims", employeeId),
+    doc(db, "companies", companyId, "directory", employeeId),
+  ]);
+}
+
+export async function finishRemovalRemote(companyId: string, employeeId: string): Promise<void> {
+  if (!canUseFirestore()) return;
+  await deleteDoc(doc(getFirebaseFirestore(), "companies", companyId, "roster", employeeId));
+}
+
+/**
+ * Someone leaves by themselves. Their upcoming shifts open up again and their
+ * availability, time off and email are erased. Hours they sent stay with the manager.
+ */
+export async function leaveCompanyRemote(
+  userId: string,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  if (!canUseFirestore()) return { ok: true };
+  const db = getFirebaseFirestore();
+  try {
+    const membership = await loadMembershipRemote(userId);
+    if (!membership) return { ok: true };
+    if (membership.role !== "EMPLOYEE") {
+      return { ok: false, reason: "Delete your company first. Your account manages it." };
+    }
+    const { companyId, employeeId } = membership;
+    const [signups, assignments, availability, timeOff] = await Promise.all(
+      ["signups", "assignments", "availability", "timeOff"].map((name) =>
+        refsForEmployee(companyId, name, employeeId),
+      ),
+    );
+    const shiftOf = (item: (typeof signups)[number]) => asString(asRecord(item.data()).shiftId);
+    const running = await stillRunning(companyId, [...signups, ...assignments].map(shiftOf));
+
+    for (const signup of signups) {
+      if (!running.has(shiftOf(signup))) continue;
+      const left = await cancelShiftRemote(companyId, employeeId, shiftOf(signup), signup.id);
+      if (!left.ok) return { ok: false, reason: left.reason };
+    }
+    await deleteRefs(availability.map((item) => item.ref));
+
+    const company = (...path: string[]) => doc(db, "companies", companyId, ...path);
+    const [claim, directory, roster] = await Promise.all([
+      getDoc(company("claims", employeeId)),
+      getDoc(company("directory", employeeId)),
+      getDoc(company("roster", employeeId)),
+    ]);
+    // Everything here depends on the membership, so it goes together with it.
+    const batch = writeBatch(db);
+    for (const item of assignments) if (running.has(shiftOf(item))) batch.delete(item.ref);
+    for (const item of timeOff) batch.delete(item.ref);
+    if (claim.exists()) batch.delete(claim.ref);
+    if (directory.exists()) batch.delete(directory.ref);
+    if (roster.exists()) batch.update(roster.ref, { leftAt: new Date().toISOString() });
+    batch.delete(doc(db, "joinReceipts", userId));
+    batch.delete(doc(db, "memberships", userId));
+    await batch.commit();
+    return { ok: true };
+  } catch {
+    return {
+      ok: false,
+      reason: "Could not remove your data. Check your connection and try again.",
+    };
+  }
+}
+
+/** Tells an open page that the manager ended this person's access. */
+export function watchMembership(userId: string, onGone: () => void): Unsubscribe | null {
+  if (!canUseFirestore()) return null;
+  return onSnapshot(
+    doc(getFirebaseFirestore(), "memberships", userId),
+    (snap) => {
+      if (!snap.exists() && !snap.metadata.fromCache) onGone();
+    },
+    () => {},
+  );
+}
+
 export async function updateRosterNameRemote(
   companyId: string,
   employeeId: string,
@@ -952,6 +1156,17 @@ export async function updateRosterNameRemote(
   if (!canUseFirestore()) return;
   await updateDoc(doc(getFirebaseFirestore(), "companies", companyId, "roster", employeeId), {
     name,
+  });
+}
+
+export async function updateRosterAreasRemote(
+  companyId: string,
+  employeeId: string,
+  areas: string[],
+): Promise<void> {
+  if (!canUseFirestore()) return;
+  await updateDoc(doc(getFirebaseFirestore(), "companies", companyId, "roster", employeeId), {
+    areas,
   });
 }
 
@@ -1019,6 +1234,7 @@ export async function syncShiftOpeningsRemote(
           current.endTime === opening.endTime;
         transaction.update(ref, {
           slots: opening.slots,
+          area: opening.area ?? "",
           date: opening.date,
           startTime: opening.startTime,
           endTime: opening.endTime,
@@ -1068,6 +1284,39 @@ function ownsSignup(data: Record<string, unknown>, employeeId: string, shiftId: 
   return asString(data.employeeId) === employeeId && asString(data.shiftId) === shiftId;
 }
 
+/**
+ * A claim holds at most 12 bookings and nothing else removes finished ones, so
+ * without this a person could never take a 13th shift.
+ */
+async function releaseFinishedClaims(companyId: string, employeeId: string): Promise<void> {
+  const db = getFirebaseFirestore();
+  const claimRef = doc(db, "companies", companyId, "claims", employeeId);
+  try {
+    const first = await getDoc(claimRef);
+    const held = readClaimBookings(first.exists() ? asRecord(first.data()) : null) ?? [];
+    if (held.length < MAX_CLAIMED_SHIFTS) return;
+    for (const booking of held) {
+      const openingSnap = await getDoc(doc(db, "companies", companyId, "openings", booking.shiftId));
+      const opening = readOpening(
+        booking.shiftId,
+        openingSnap.exists() ? asRecord(openingSnap.data()) : null,
+      );
+      if (!opening || opening.endAt > Date.now()) continue;
+      await runTransaction(db, async (transaction) => {
+        const snap = await transaction.get(claimRef);
+        const bookings = snap.exists() ? asRecord(snap.data()).bookings : null;
+        if (!Array.isArray(bookings)) return;
+        const next = bookings.filter((item) => asString(asRecord(item).shiftId) !== booking.shiftId);
+        if (next.length !== bookings.length) {
+          transaction.set(claimRef, { employeeId, bookings: next });
+        }
+      });
+    }
+  } catch {
+    // The booking that follows still reports the limit if nothing could be released.
+  }
+}
+
 export async function assignEmployeeRemote(
   companyId: string,
   employeeId: string,
@@ -1077,6 +1326,7 @@ export async function assignEmployeeRemote(
   const assignmentId = signupDocumentId(employeeId, shiftId);
   if (!assignmentId) return { ok: false, reason: "Choose a person from your team." };
   const db = getFirebaseFirestore();
+  await releaseFinishedClaims(companyId, employeeId);
   try {
     return await runTransaction(db, async (transaction) => {
       const openingRef = doc(db, "companies", companyId, "openings", shiftId);
@@ -1157,6 +1407,80 @@ export async function releaseAssignmentRemote(
   }
 }
 
+export async function confirmAssignmentRemote(
+  companyId: string,
+  employeeId: string,
+  shiftId: string,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const assignmentId = signupDocumentId(employeeId, shiftId);
+  if (!canUseFirestore() || !assignmentId) return remoteBookingError(new Error("offline"));
+  const db = getFirebaseFirestore();
+  const ref = doc(db, "companies", companyId, "assignments", assignmentId);
+  try {
+    return await runTransaction(db, async (transaction) => {
+      const snap = await transaction.get(ref);
+      if (!snap.exists()) {
+        return { ok: false as const, reason: "You are no longer on this shift." };
+      }
+      if (!asString(asRecord(snap.data()).confirmedAt)) {
+        transaction.update(ref, { confirmedAt: new Date().toISOString() });
+      }
+      return { ok: true as const };
+    });
+  } catch (error) {
+    return remoteBookingError(error);
+  }
+}
+
+/** The manager takes someone off a shift that person chose. */
+export async function removeSignupRemote(
+  companyId: string,
+  signup: Pick<ShiftSignup, "id" | "employeeId" | "shiftId">,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  if (!canUseFirestore()) return remoteBookingError(new Error("offline"));
+  const db = getFirebaseFirestore();
+  const { employeeId, shiftId } = signup;
+  try {
+    await runTransaction(db, async (transaction) => {
+      const openingRef = doc(db, "companies", companyId, "openings", shiftId);
+      const signupRef = doc(db, "companies", companyId, "signups", signup.id);
+      const claimRef = doc(db, "companies", companyId, "claims", employeeId);
+      const openingSnap = await transaction.get(openingRef);
+      const signupSnap = await transaction.get(signupRef);
+      const claimSnap = await transaction.get(claimRef);
+      if (!signupSnap.exists()) return;
+      const taken = asRecord(openingSnap.data()).taken;
+      transaction.update(openingRef, {
+        taken: typeof taken === "number" ? taken - 1 : 0,
+        heldSignupId: signup.id,
+      });
+      transaction.delete(signupRef);
+      const bookings = claimSnap.exists() ? asRecord(claimSnap.data()).bookings : null;
+      if (!Array.isArray(bookings)) return;
+      const next = bookings.filter((item) => asString(asRecord(item).shiftId) !== shiftId);
+      if (next.length !== bookings.length) {
+        transaction.set(claimRef, { employeeId, bookings: next });
+      }
+    });
+    return { ok: true };
+  } catch (error) {
+    return remoteBookingError(error);
+  }
+}
+
+/** Ends an opening so a page that is out of date cannot book a removed shift. */
+export async function closeOpeningRemote(companyId: string, shiftId: string): Promise<boolean> {
+  if (!canUseFirestore()) return true;
+  try {
+    const ref = doc(getFirebaseFirestore(), "companies", companyId, "openings", shiftId);
+    const snap = await getDoc(ref);
+    if (snap.exists()) await updateDoc(ref, { endAt: 1 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function bookShiftRemote(
   companyId: string,
   employeeId: string,
@@ -1177,6 +1501,7 @@ export async function bookShiftRemote(
     };
   }
   const db = getFirebaseFirestore();
+  await releaseFinishedClaims(companyId, employeeId);
   try {
     return await runTransaction(db, async (transaction) => {
       const openingRef = doc(db, "companies", companyId, "openings", shiftId);
@@ -1431,6 +1756,41 @@ function hoursPayload(entry: HoursEntry): Record<string, unknown> {
   };
 }
 
+/**
+ * Changes sent hours only if they still look the way the person saw them, so a
+ * manager never approves times that the employee changed a moment earlier.
+ */
+export async function changeHoursRemote(
+  companyId: string,
+  seen: HoursEntry,
+  change: HoursChange,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const db = getFirebaseFirestore();
+  const ref = doc(db, "companies", companyId, "hours", seen.id);
+  try {
+    return await runTransaction(db, async (transaction) => {
+      const snap = await transaction.get(ref);
+      if (!snap.exists()) return { ok: false as const, reason: "These hours are no longer there." };
+      const latest = hoursFromDoc(snap.id, asRecord(snap.data()));
+      if (
+        latest.status !== seen.status ||
+        latest.startTime !== seen.startTime ||
+        latest.endTime !== seen.endTime ||
+        (latest.note ?? "") !== (seen.note ?? "")
+      ) {
+        return {
+          ok: false as const,
+          reason: "These hours were just changed. Check the new times and try again.",
+        };
+      }
+      transaction.update(ref, { ...change });
+      return { ok: true as const };
+    });
+  } catch {
+    return { ok: false, reason: "Could not save the hours. Check your connection and try again." };
+  }
+}
+
 export async function syncEmployeeActivityRemote(
   companyId: string,
   employeeId: string,
@@ -1463,7 +1823,7 @@ type WatchParts = {
   availabilityLoaded: boolean;
   timeOffLoaded: boolean;
   emails: Map<string, string>;
-  assignments: { shiftId: string; employeeId: string }[];
+  assignments: AssignmentRecord[];
 };
 
 export function watchManagerWorkspace(
@@ -1603,12 +1963,7 @@ export function watchManagerWorkspace(
     onSnapshot(
       collection(db, "companies", companyId, "assignments"),
       (snap) => {
-        parts.assignments = snap.docs.flatMap((item) => {
-          const data = asRecord(item.data());
-          const shiftId = asString(data.shiftId);
-          const employeeId = asString(data.employeeId);
-          return shiftId && employeeId ? [{ shiftId, employeeId }] : [];
-        });
+        parts.assignments = snap.docs.flatMap((item) => assignmentFromDoc(item.data()));
         emit();
       },
       fail,
@@ -1746,12 +2101,7 @@ export function watchEmployeeWorkspace(
     onSnapshot(
       collection(db, "companies", companyId, "assignments"),
       (snap) => {
-        parts.assignments = snap.docs.flatMap((item) => {
-          const data = asRecord(item.data());
-          const shiftId = asString(data.shiftId);
-          const personId = asString(data.employeeId);
-          return shiftId && personId ? [{ shiftId, employeeId: personId }] : [];
-        });
+        parts.assignments = snap.docs.flatMap((item) => assignmentFromDoc(item.data()));
         emit();
       },
       fail,

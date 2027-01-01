@@ -6,10 +6,12 @@ import { useState } from "react";
 import { useAuth } from "@/components/auth/auth-provider";
 import { GoogleSignInButton } from "@/components/auth/google-sign-in-button";
 import { RolePicker } from "@/components/auth/role-picker";
+import { Notice } from "@/components/ui/notice";
 import { JOIN_PATH, SETUP_PATH } from "@/lib/company/defaults";
 import {
   getAuthErrorMessage,
   getStoredRole,
+  wasAccountDeleted,
 } from "@/lib/firebase/auth";
 import type { Role } from "@/types";
 
@@ -19,6 +21,7 @@ export function LoginForm() {
     useAuth();
   const [role, setRole] = useState<Role>(() => getStoredRole() ?? "ADMIN");
   const [googleLoading, setGoogleLoading] = useState(false);
+  const [deleted] = useState(wasAccountDeleted);
   const [authError, setAuthError] = useState<string | null>(null);
 
   async function handleGoogleSignIn() {
@@ -47,11 +50,12 @@ export function LoginForm() {
 
   return (
     <div>
+      {deleted ? <Notice tone="success">Your account has been deleted.</Notice> : null}
       <div className="text-center">
-        <h1 className="text-lg font-medium tracking-tight text-foreground">
+        <h1 className="text-2xl font-extrabold tracking-tight text-foreground">
           Log in
         </h1>
-        <p className="mt-2 text-sm text-zinc-400">
+        <p className="mt-2 text-sm text-muted">
           Select Manager or Employee, then sign in with Google.
         </p>
       </div>
@@ -72,22 +76,22 @@ export function LoginForm() {
         />
 
         {authError || redirectError ? (
-          <p className="text-xs text-red-400">{authError ?? redirectError}</p>
+          <p className="text-xs text-danger">{authError ?? redirectError}</p>
         ) : null}
       </div>
 
-      <p className="mt-6 text-center text-sm text-zinc-500">
+      <p className="mt-6 text-center text-sm text-muted">
         No account?{" "}
         <Link
           href="/register"
-          className="text-zinc-300 underline-offset-4 hover:text-foreground hover:underline"
+          className="text-soft underline-offset-4 hover:text-foreground hover:underline"
         >
           Get started
         </Link>
         {" · "}
         <Link
           href="/join"
-          className="text-zinc-300 underline-offset-4 hover:text-foreground hover:underline"
+          className="text-soft underline-offset-4 hover:text-foreground hover:underline"
         >
           Join with a code
         </Link>

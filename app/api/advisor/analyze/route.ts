@@ -17,8 +17,9 @@ export async function POST(request: Request) {
   }
 
   if (!isGeminiConfigured()) {
+    console.error("Advisor is off: GEMINI_API_KEY is not set on the server.");
     return NextResponse.json(
-      { error: "Gemini is not configured. Add GEMINI_API_KEY to the server environment." },
+      { error: "The Advisor is not available right now. Your shifts and hours are not affected." },
       { status: 503 },
     );
   }

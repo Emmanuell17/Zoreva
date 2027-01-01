@@ -1,17 +1,12 @@
-import { getCurrentEmployeeId, subscribeCompany } from "@/lib/company/store";
+import { getActiveCompany, getCurrentEmployeeId, subscribeCompany } from "@/lib/company/store";
 import {
   getScheduleSnapshot,
   subscribeSchedule,
   type ScheduleSnapshot,
 } from "@/lib/services/schedule";
-import { formatDayLabel, formatTimeRange } from "@/lib/utils";
-import {
-  hoursForSignup,
-  isPastShift,
-  isUpcomingShift,
-  startOfDay,
-  toDate,
-} from "@/lib/shift-utils";
+import { daysFromNow, formatDayLabel, formatTimeRange } from "@/lib/utils";
+import { shiftsForEmployee } from "@/lib/rota/week";
+import { hoursForSignup, isPastShift } from "@/lib/shift-utils";
 import type { AppNotification } from "@/types";
 
 const readIds = new Set<string>();
@@ -50,57 +45,50 @@ export function buildReminders(
   employeeId: string = getCurrentEmployeeId(),
   state: ScheduleSnapshot = getScheduleSnapshot(),
 ): AppNotification[] {
-  const mine = state.signups.filter(
-    (signup) => signup.employeeId === employeeId,
-  );
+  const timeZone = getActiveCompany()?.timezone;
+  const now = new Date();
   const reminders: AppNotification[] = [];
 
-  for (const signup of mine) {
-    const shift = state.shifts.find((item) => item.id === signup.shiftId);
-    if (!shift) continue;
-
+  for (const { shift, signup, confirmed } of shiftsForEmployee(employeeId, state.shifts, state.signups)) {
+    const key = signup?.id ?? shift.id;
     const when = `${formatDayLabel(shift.date)} · ${formatTimeRange(shift.startTime, shift.endTime)}`;
 
-    if (isUpcomingShift(shift) && signup.status !== "CONFIRMED") {
+    if (isPastShift(shift, now, timeZone)) {
+      if (hoursForSignup(state.hours, shift.id, employeeId)) continue;
       reminders.push({
-        id: `confirm:${signup.id}`,
-        title: "Confirm your shift",
-        body: `Please confirm you are coming: ${when}.`,
-        href: "/employee/schedule",
-        read: readIds.has(`confirm:${signup.id}`),
-        createdAt: signup.selectedAt,
-        type: "CONFIRM",
-      });
-    }
-
-    if (
-      isUpcomingShift(shift) &&
-      signup.status === "CONFIRMED" &&
-      isTodayOrTomorrow(shift.date)
-    ) {
-      reminders.push({
-        id: `shift:${signup.id}`,
-        title: "Upcoming shift",
-        body: `You are confirmed for ${when}.`,
-        href: "/employee/schedule",
-        read: readIds.has(`shift:${signup.id}`),
-        createdAt: signup.confirmedAt ?? signup.selectedAt,
-        type: "SHIFT",
-      });
-    }
-
-    if (
-      isPastShift(shift) &&
-      !hoursForSignup(state.hours, shift.id, employeeId)
-    ) {
-      reminders.push({
-        id: `hours:${signup.id}`,
+        id: `hours:${key}`,
         title: "Enter your hours",
         body: `Your ${when} shift is done. Enter the hours you worked.`,
         href: "/employee/hours",
-        read: readIds.has(`hours:${signup.id}`),
+        read: readIds.has(`hours:${key}`),
         createdAt: shift.date,
         type: "HOURS",
+      });
+      continue;
+    }
+
+    if (!confirmed) {
+      reminders.push({
+        id: `confirm:${key}`,
+        title: "Confirm your shift",
+        body: `Please confirm you are coming: ${when}.`,
+        href: "/employee/schedule",
+        read: readIds.has(`confirm:${key}`),
+        createdAt: signup?.selectedAt ?? shift.createdAt ?? shift.date,
+        type: "CONFIRM",
+      });
+      continue;
+    }
+
+    if (isTodayOrTomorrow(shift.date)) {
+      reminders.push({
+        id: `shift:${key}`,
+        title: "Upcoming shift",
+        body: `You are confirmed for ${when}.`,
+        href: "/employee/schedule",
+        read: readIds.has(`shift:${key}`),
+        createdAt: signup?.confirmedAt ?? signup?.selectedAt ?? shift.createdAt ?? shift.date,
+        type: "SHIFT",
       });
     }
   }
@@ -114,11 +102,8 @@ export function buildReminders(
 }
 
 function isTodayOrTomorrow(date: string | Date): boolean {
-  const diffDays = Math.round(
-    (startOfDay(toDate(date)).getTime() - startOfDay(new Date()).getTime()) /
-      (24 * 60 * 60 * 1000),
-  );
-  return diffDays === 0 || diffDays === 1;
+  const days = daysFromNow(date);
+  return days === 0 || days === 1;
 }
 
 export function getNotifications(): AppNotification[] {

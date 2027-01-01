@@ -2,7 +2,7 @@
 
 **Choose a shift. Confirm attendance. Enter hours.**
 
-Zoreva is a mobile-first shift coordination app. Managers open shifts. Employees choose one, confirm they are coming, and enter hours after the shift.
+Zoreva is a mobile-first shift coordination app for food and hospitality teams. Managers open shifts for each area, such as kitchen, floor or bar. Employees choose one, confirm they are coming, and enter hours after the shift.
 
 Frontend MVP built with **Next.js 16**, **React 19**, **TypeScript**, **Tailwind CSS 4**, and **Firebase Authentication**.
 
@@ -36,9 +36,9 @@ Shift teams often know who is supposed to work, but not who has actually committ
 
 ### Managers
 
-- Complete a guided company setup (name, team size, named shift templates)
+- Complete a guided company setup (kind of venue, name, and shifts suggested for that venue)
 - Get an isolated workspace per manager account
-- Create, edit, and remove upcoming shifts (with presets for common factory windows)
+- Create, edit, and remove upcoming shifts (with presets for the venue)
 - See who selected vs who confirmed
 - See the hours employees entered
 - Look at past shifts and the hours recorded for them
@@ -50,7 +50,7 @@ The schedule service is not a thin CRUD layer. It encodes shop-floor rules in Ty
 - No booking a shift that has already finished
 - No double-booking overlapping times for the same person
 - Capacity cannot drop below people already signed up
-- Duplicate day + time slots are rejected
+- One area cannot have the same day and times twice
 - Shifts with signups cannot be deleted
 - Hours can only be submitted against a real signup
 
@@ -69,7 +69,7 @@ This is a portfolio product, not a production multi-tenant SaaS. It is written s
 | Domain modeling | Shifts, signups, hours, companies, templates as typed entities |
 | State | In-memory store + `useSyncExternalStore`, synced to Firestore and cached in `localStorage` |
 | Auth | Firebase Google sign-in with popup, redirect fallback, and return-to routing |
-| UX | Dark, large-tap mobile UI; field-level validation; empty/loading states |
+| UX | Light, large-tap mobile UI; field-level validation; empty/loading states |
 | Honesty about scope | Client-side domain rules today; roles still live on the device |
 
 ---
@@ -119,7 +119,7 @@ Without Firebase env vars the UI still loads, which keeps local browsing and UI 
 | UI | React 19 |
 | Framework | Next.js 16 (App Router, webpack dev server) |
 | Language | TypeScript |
-| Styling | Tailwind CSS 4, Geist fonts, dark theme |
+| Styling | Tailwind CSS 4, Schibsted Grotesk, light theme with shifts coloured by time of day |
 | Auth | Firebase Authentication (Google) |
 | Domain data | Typed in-memory services + Firestore workspaces |
 | Backend | Firebase Auth + Cloud Firestore |
@@ -147,7 +147,7 @@ types/               Domain types (Shift, Signup, Hours, Company)
 
 ## Getting started
 
-**Requirements:** Node.js 18+ and npm
+**Requirements:** Node.js 20.9+ and npm
 
 ```bash
 git clone https://github.com/Emmanuell17/Zoreva.git
@@ -177,6 +177,7 @@ Open [http://localhost:3000](http://localhost:3000). The public site is [https:/
 On the free tier Google may use submitted data to improve its products. Turn on billing for the AI Studio project if uploaded rosters must stay out of that.
 
 ```bash
+npm test
 npm run test:advisor
 npm run lint
 npm run build

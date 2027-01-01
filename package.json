@@ -7,6 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
+    "test": "node --import tsx --test \"lib/**/*.test.ts\"",
     "test:advisor": "node scripts/test-advisor-validate.mjs",
     "test:security": "node --import tsx --test lib/security/policy.test.ts lib/auth/require-manager.test.ts",
     "test:booking": "node --import tsx --test lib/shifts/booking.test.ts lib/shifts/backfill.test.ts lib/time/zoned.test.ts",
@@ -17,7 +18,7 @@
   "dependencies": {
     "firebase": "^12.17.1",
     "jose": "^6.2.13",
-    "next": "16.2.11",
+    "next": "16.5.3",
     "react": "19.2.4",
     "react-dom": "19.2.4",
     "xlsx": "^0.18.5"
@@ -29,7 +30,7 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",
-    "eslint-config-next": "16.2.11",
+    "eslint-config-next": "16.5.3",
     "firebase-tools": "^15.34.1",
     "tailwindcss": "^4",
     "tsx": "^4.23.15",

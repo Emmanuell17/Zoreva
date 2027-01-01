@@ -1,20 +1,18 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useSyncExternalStore } from "react";
 
-const DEFAULT_DELAY_MS = 450;
+const subscribe = () => () => {};
 
 /**
- * Brief first-paint loading flag so list panels can show skeletons
- * while mock services remain synchronous.
+ * True only while the server-rendered page hydrates. Schedule data lives in the
+ * browser, so the server has nothing real to show. Moving between pages after
+ * that is immediate.
  */
-export function useInitialLoading(delayMs = DEFAULT_DELAY_MS): boolean {
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => setLoading(false), delayMs);
-    return () => window.clearTimeout(timer);
-  }, [delayMs]);
-
-  return loading;
+export function useInitialLoading(): boolean {
+  return useSyncExternalStore(
+    subscribe,
+    () => false,
+    () => true,
+  );
 }

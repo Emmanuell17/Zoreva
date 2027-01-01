@@ -1,8 +1,10 @@
 import type { SignupStatus } from "@/types";
-import { toDate } from "@/lib/shift-utils";
+import { formatDay } from "@/lib/format-day";
+import { calendarDayKey } from "@/lib/shift-utils";
+import { civilDayNumber } from "@/lib/time/interval";
 
 export function formatDate(date: Date | string): string {
-  return toDate(date).toLocaleDateString("en-US", {
+  return formatDay(date, {
     year: "numeric",
     month: "short",
     day: "numeric",
@@ -10,17 +12,13 @@ export function formatDate(date: Date | string): string {
 }
 
 export function formatDayLabel(date: Date | string): string {
-  const value = startOfLocalDay(toDate(date));
-  const today = startOfLocalDay(new Date());
-  const diffDays = Math.round(
-    (value.getTime() - today.getTime()) / (24 * 60 * 60 * 1000),
-  );
+  const diffDays = daysFromNow(date);
 
   if (diffDays === 0) return "Today";
   if (diffDays === 1) return "Tomorrow";
   if (diffDays === -1) return "Yesterday";
 
-  return toDate(date).toLocaleDateString("en-US", {
+  return formatDay(date, {
     weekday: "short",
     month: "short",
     day: "numeric",
@@ -41,8 +39,9 @@ export function cn(
   return classes.filter(Boolean).join(" ");
 }
 
-function startOfLocalDay(date: Date): Date {
-  const value = new Date(date);
-  value.setHours(0, 0, 0, 0);
-  return value;
+/** Whole calendar days from today. Negative for days that have passed. */
+export function daysFromNow(date: Date | string): number {
+  const day = civilDayNumber(calendarDayKey(date)) ?? 0;
+  const today = civilDayNumber(calendarDayKey(new Date())) ?? 0;
+  return day - today;
 }

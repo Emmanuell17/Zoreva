@@ -1,11 +1,30 @@
-import type { Company, User } from "@/types";
+import type { Company, Shift, User } from "@/types";
 
 /** Setup creates `${companyId}_emp_N` placeholders; real joins use `${companyId}_${uid}`. */
 export function isJoinedMember(employee: User, companyId: string): boolean {
-  if (employee.role !== "EMPLOYEE") return false;
+  if (employee.role !== "EMPLOYEE" || employee.leftAt) return false;
   if (employee.authUid) return true;
   const prefix = `${companyId}_emp_`;
   return !(employee.id.startsWith(prefix) && /^\d+$/.test(employee.id.slice(prefix.length)));
+}
+
+/** Real joins use `${companyId}_${uid}`, so the account behind an employee can be read back. */
+export function accountIdForEmployee(employeeId: string, companyId: string): string | null {
+  const prefix = `${companyId}_`;
+  if (!companyId || !employeeId.startsWith(prefix)) return null;
+  const uid = employeeId.slice(prefix.length);
+  return uid && !/^emp_\d+$/.test(uid) ? uid : null;
+}
+
+/** Drafts and older rotas can still name someone who has left. */
+export function withoutDeparted(shifts: Shift[], employees: User[]): Shift[] {
+  const gone = new Set(employees.filter((person) => person.leftAt).map((person) => person.id));
+  if (gone.size === 0) return shifts;
+  return shifts.map((shift) =>
+    (shift.assigneeIds ?? []).some((id) => gone.has(id))
+      ? { ...shift, assigneeIds: (shift.assigneeIds ?? []).filter((id) => !gone.has(id)) }
+      : shift,
+  );
 }
 
 export function attachAuthEmployee(

@@ -11,6 +11,7 @@ import { civilInterval } from "@/lib/time/interval";
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -286,9 +287,6 @@ test("employees can write only their own signups and hours", async () => {
   );
   assert.equal(ownHours.size, 1);
   await assertFails(
-    updateDoc(doc(db, "companies/co1/hours/own"), { note: "changed" }),
-  );
-  await assertFails(
     setDoc(doc(db, "companies/co1/hours/forged"), {
       shiftId: "shift1",
       employeeId: "co1_other",
@@ -402,6 +400,14 @@ test("a new owner can create only their own company", async () => {
     expiresAt: LATER,
   });
   await assertSucceeds(created.commit());
+});
+
+test("a company can say what kind of venue it is", async () => {
+  const owner = testEnv.authenticatedContext("owner1").firestore();
+  const company = doc(owner, "companies/co1");
+  await assertSucceeds(updateDoc(company, { venueType: "food-truck" }));
+  await assertFails(updateDoc(company, { venueType: "<b>Bar</b>" }));
+  await assertFails(updateDoc(company, { venueType: 4 }));
 });
 
 test("shift booking rules keep the last seat, block duplicates, and require a matched cancel", async () => {
@@ -902,4 +908,444 @@ test("only the owning manager can delete a company, and only after marking it cl
     assert.equal((await getDoc(doc(db, "companies/co2"))).exists(), true);
     assert.equal((await getDoc(doc(db, "memberships/owner2"))).exists(), true);
   });
+});
+
+test("a finished booking can leave the claim so a thirteenth shift is possible", async () => {
+  const ids = Array.from({ length: 12 }, (_, index) => `past${index}`);
+  const bookings = ids.map((shiftId, index) => {
+    const date = `2026-10-${String(index + 1).padStart(2, "0")}`;
+    const span = civilInterval(date, "09:00", "17:00");
+    assert.ok(span);
+    return { shiftId, date, startTime: "09:00", endTime: "17:00", startMin: span.start, endMin: span.end };
+  });
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    for (const [index, shiftId] of ids.entries()) {
+      // The last shift has not finished yet.
+      await setDoc(doc(db, `companies/co1/openings/${shiftId}`), openingData(1, 1, index === 11 ? LATER : EARLIER));
+    }
+    await setDoc(doc(db, "companies/co1/claims/co1_emp1"), { employeeId: "co1_emp1", bookings });
+  });
+
+  const employee = testEnv.authenticatedContext("emp1").firestore();
+  const claim = doc(employee, "companies/co1/claims/co1_emp1");
+  const without = (...gone: number[]) => ({
+    employeeId: "co1_emp1",
+    bookings: bookings.filter((_, index) => !gone.includes(index)),
+  });
+
+  await assertFails(setDoc(claim, without(11)));
+  await assertFails(setDoc(claim, without(3, 4)));
+  await assertFails(
+    setDoc(claim, {
+      employeeId: "co1_emp1",
+      bookings: without(3).bookings.map((item, index) => (index === 0 ? { ...item, endMin: item.endMin + 1 } : item)),
+    }),
+  );
+  await assertSucceeds(setDoc(claim, without(5)));
+
+  const manager = testEnv.authenticatedContext("owner1").firestore();
+  await assertSucceeds(setDoc(doc(manager, "companies/co1/claims/co1_emp1"), without(5, 0)));
+  const stranger = testEnv.authenticatedContext("owner2").firestore();
+  await assertFails(setDoc(doc(stranger, "companies/co1/claims/co1_emp1"), without(5, 0, 1)));
+});
+
+test("booking, cancelling and assigning still work for someone who already holds many shifts", async () => {
+  const booking = (index: number) => {
+    const date = `2026-10-${String(index + 1).padStart(2, "0")}`;
+    const span = civilInterval(date, "09:00", "17:00");
+    assert.ok(span);
+    return {
+      shiftId: `held${index}`,
+      date,
+      startTime: "09:00",
+      endTime: "17:00",
+      startMin: span.start,
+      endMin: span.end,
+    };
+  };
+  const opening = (index: number, taken: number) => {
+    const { date, startTime, endTime, startMin, endMin } = booking(index);
+    return { date, startTime, endTime, startMin, endMin, slots: 2, taken, endAt: LATER, heldSignupId: "", timeZone: "Europe/Dublin", area: "kitchen" };
+  };
+  const held = Array.from({ length: 10 }, (_, index) => booking(index));
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    for (let index = 0; index < 12; index += 1) {
+      await setDoc(doc(db, `companies/co1/openings/held${index}`), opening(index, index < 10 ? 1 : 0));
+    }
+    for (const item of held) {
+      await setDoc(
+        doc(db, `companies/co1/signups/co1_emp1~${item.shiftId}`),
+        selectedSignup("co1_emp1", item.shiftId),
+      );
+    }
+    // The longest list of areas, with the matching one last, is the most work for the rules.
+    await updateDoc(doc(db, "companies/co1/roster/co1_emp1"), {
+      areas: [...Array.from({ length: 19 }, (_, index) => `area ${index}`), "kitchen"],
+    });
+    await setDoc(doc(db, "companies/co1/claims/co1_emp1"), { employeeId: "co1_emp1", bookings: held });
+  });
+
+  const employee = testEnv.authenticatedContext("emp1").firestore();
+  const book = writeBatch(employee);
+  book.update(doc(employee, "companies/co1/openings/held10"), { taken: 1, heldSignupId: "co1_emp1~held10" });
+  book.set(doc(employee, "companies/co1/signups/co1_emp1~held10"), selectedSignup("co1_emp1", "held10"));
+  book.set(doc(employee, "companies/co1/claims/co1_emp1"), { employeeId: "co1_emp1", bookings: [...held, booking(10)] });
+  await assertSucceeds(book.commit());
+
+  const manager = testEnv.authenticatedContext("owner1").firestore();
+  const assign = writeBatch(manager);
+  assign.set(doc(manager, "companies/co1/claims/co1_emp1"), {
+    employeeId: "co1_emp1",
+    bookings: [...held, booking(10), booking(11)],
+  });
+  assign.set(doc(manager, "companies/co1/assignments/co1_emp1~held11"), { employeeId: "co1_emp1", ...booking(11) });
+  await assertSucceeds(assign.commit());
+
+  const release = writeBatch(manager);
+  release.set(doc(manager, "companies/co1/claims/co1_emp1"), { employeeId: "co1_emp1", bookings: [...held, booking(10)] });
+  release.delete(doc(manager, "companies/co1/assignments/co1_emp1~held11"));
+  await assertSucceeds(release.commit());
+
+  const last = writeBatch(employee);
+  last.update(doc(employee, "companies/co1/openings/held11"), { taken: 1, heldSignupId: "co1_emp1~held11" });
+  last.set(doc(employee, "companies/co1/signups/co1_emp1~held11"), selectedSignup("co1_emp1", "held11"));
+  last.set(doc(employee, "companies/co1/claims/co1_emp1"), {
+    employeeId: "co1_emp1",
+    bookings: [...held, booking(10), booking(11)],
+  });
+  await assertSucceeds(last.commit());
+
+  const cancel = writeBatch(employee);
+  cancel.update(doc(employee, "companies/co1/openings/held7"), { taken: 0, heldSignupId: "co1_emp1~held7" });
+  cancel.delete(doc(employee, "companies/co1/signups/co1_emp1~held7"));
+  cancel.set(doc(employee, "companies/co1/claims/co1_emp1"), {
+    employeeId: "co1_emp1",
+    bookings: [...held.filter((item) => item.shiftId !== "held7"), booking(10), booking(11)],
+  });
+  await assertSucceeds(cancel.commit());
+});
+
+test("a manager can take someone off a shift, and assigned people confirm for themselves", async () => {
+  const booking = (index: number) => {
+    const date = `2026-10-${String(index + 1).padStart(2, "0")}`;
+    const span = civilInterval(date, "09:00", "17:00");
+    assert.ok(span);
+    return {
+      shiftId: `busy${index}`,
+      date,
+      startTime: "09:00",
+      endTime: "17:00",
+      startMin: span.start,
+      endMin: span.end,
+    };
+  };
+  // The most a person can hold: eleven chosen and one assigned.
+  const held = Array.from({ length: 12 }, (_, index) => booking(index));
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    for (const { shiftId, ...clock } of held) {
+      const chosen = shiftId !== "busy11";
+      await setDoc(doc(db, `companies/co1/openings/${shiftId}`), {
+        ...clock, slots: 2, taken: chosen ? 1 : 0, endAt: LATER, heldSignupId: "",
+      });
+      if (chosen) {
+        await setDoc(doc(db, `companies/co1/signups/co1_emp1~${shiftId}`), selectedSignup("co1_emp1", shiftId));
+      }
+    }
+    await setDoc(doc(db, "companies/co1/claims/co1_emp1"), { employeeId: "co1_emp1", bookings: held });
+    await setDoc(doc(db, "companies/co1/assignments/co1_emp1~busy11"), { employeeId: "co1_emp1", ...held[11] });
+  });
+
+  const takeOff = (uid: string, parts: { claim?: boolean; seat?: boolean } = {}) => {
+    const db = testEnv.authenticatedContext(uid).firestore();
+    const batch = writeBatch(db);
+    batch.delete(doc(db, "companies/co1/signups/co1_emp1~busy4"));
+    if (parts.seat !== false) {
+      batch.update(doc(db, "companies/co1/openings/busy4"), { taken: 0, heldSignupId: "co1_emp1~busy4" });
+    }
+    if (parts.claim !== false) {
+      batch.set(doc(db, "companies/co1/claims/co1_emp1"), {
+        employeeId: "co1_emp1",
+        bookings: held.filter((item) => item.shiftId !== "busy4"),
+      });
+    }
+    return batch.commit();
+  };
+  await assertFails(takeOff("owner2"));
+  await assertFails(takeOff("emp2"));
+  await assertFails(takeOff("owner1", { claim: false }));
+  await assertFails(takeOff("owner1", { seat: false }));
+
+  // The claim cannot drop a shift while the person is still on it.
+  const manager = testEnv.authenticatedContext("owner1").firestore();
+  await assertFails(
+    setDoc(doc(manager, "companies/co1/claims/co1_emp1"), {
+      employeeId: "co1_emp1",
+      bookings: held.filter((item) => item.shiftId !== "busy4"),
+    }),
+  );
+  await assertSucceeds(takeOff("owner1"));
+
+  const path = "companies/co1/assignments/co1_emp1~busy11";
+  const now = new Date().toISOString();
+  const employee = testEnv.authenticatedContext("emp1").firestore();
+  await assertFails(updateDoc(doc(manager, path), { confirmedAt: now }));
+  await assertFails(updateDoc(doc(testEnv.authenticatedContext("emp2").firestore(), path), { confirmedAt: now }));
+  await assertFails(updateDoc(doc(employee, path), { confirmedAt: now, startTime: "10:00" }));
+  await assertSucceeds(updateDoc(doc(employee, path), { confirmedAt: now }));
+  await assertFails(updateDoc(doc(employee, path), { confirmedAt: "" }));
+});
+
+/** emp1 as someone with twelve bookings, a long time-off record and sent hours. */
+async function seedBusyEmployee() {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    const co = (path: string) => doc(db, `companies/co1/${path}`);
+    await setDoc(doc(db, "joinReceipts/emp1"), { companyId: "co1", code: "ABCDE23456", createdAt: Date.now() });
+    await setDoc(doc(db, "joinCodes/ABCDE23456"), { companyId: "co1", expiresAt: LATER });
+    await setDoc(co("roster/co1_emp1"), {
+      id: "co1_emp1", name: "Emp", role: "EMPLOYEE", companyId: "co1", createdAt: "2026-10-26T00:00:00.000Z",
+    });
+    await setDoc(co("directory/co1_emp1"), { email: "emp1@cafe.test" });
+    await setDoc(co("claims/co1_emp1"), claimData("co1_emp1", [{ shiftId: "a0" }]));
+    for (let index = 0; index < 12; index += 1) {
+      await setDoc(co(`assignments/co1_emp1~a${index}`), {
+        employeeId: "co1_emp1", shiftId: `a${index}`, date: "2026-10-27", startTime: "09:00", endTime: "17:00",
+      });
+    }
+    for (let index = 0; index < 40; index += 1) {
+      await setDoc(co(`timeOff/t${index}`), { employeeId: "co1_emp1", status: "approved" });
+    }
+    await setDoc(co("hours/h1"), { employeeId: "co1_emp1", shiftId: "a0" });
+    await setDoc(co("availability/w1"), { employeeId: "co1_emp1" });
+    await setDoc(co("signups/co1_emp1~old"), selectedSignup("co1_emp1", "old"));
+  });
+}
+
+test("someone can leave in one write, but cannot erase records while staying or take hours along", async () => {
+  await seedBusyEmployee();
+  const db = testEnv.authenticatedContext("emp1").firestore();
+  const co = (path: string) => doc(db, `companies/co1/${path}`);
+  const leave = (end: boolean) => {
+    const batch = writeBatch(db);
+    for (let index = 0; index < 12; index += 1) batch.delete(co(`assignments/co1_emp1~a${index}`));
+    for (let index = 0; index < 40; index += 1) batch.delete(co(`timeOff/t${index}`));
+    batch.delete(co("claims/co1_emp1"));
+    batch.delete(co("directory/co1_emp1"));
+    batch.update(co("roster/co1_emp1"), { leftAt: new Date().toISOString() });
+    if (end) {
+      batch.delete(doc(db, "joinReceipts/emp1"));
+      batch.delete(doc(db, "memberships/emp1"));
+    }
+    return batch.commit();
+  };
+  await assertFails(leave(false));
+  await assertFails(deleteDoc(co("assignments/co1_emp1~a0")));
+  await assertFails(deleteDoc(co("claims/co1_emp1")));
+  await assertFails(deleteDoc(doc(db, "joinReceipts/emp1")));
+  await assertFails(deleteDoc(doc(db, "memberships/emp1")));
+  await assertFails(deleteDoc(doc(db, "memberships/owner1")));
+  const withHours = writeBatch(db);
+  withHours.delete(co("hours/h1"));
+  withHours.update(co("roster/co1_emp1"), { leftAt: new Date().toISOString() });
+  withHours.delete(doc(db, "memberships/emp1"));
+  await assertFails(withHours.commit());
+
+  await assertSucceeds(leave(true));
+  await assertFails(getDoc(co("published/schedule")));
+
+  // The same account can join again, and that clears the mark.
+  const join = writeBatch(db);
+  join.set(doc(db, "memberships/emp1"), {
+    userId: "emp1", companyId: "co1", employeeId: "co1_emp1", role: "EMPLOYEE",
+  });
+  join.set(doc(db, "joinReceipts/emp1"), { companyId: "co1", code: "ABCDE23456", createdAt: Date.now() });
+  join.set(co("roster/co1_emp1"), {
+    id: "co1_emp1", name: "Emp", role: "EMPLOYEE", companyId: "co1", createdAt: new Date().toISOString(),
+  });
+  await assertSucceeds(join.commit());
+});
+
+test("a manager can end access and erase someone, only in their own company and only once marked", async () => {
+  await seedBusyEmployee();
+  const code = "NEWCD23456";
+  const remove = (uid: string) => {
+    const db = testEnv.authenticatedContext(uid).firestore();
+    const batch = writeBatch(db);
+    batch.delete(doc(db, "memberships/emp1"));
+    batch.delete(doc(db, "joinReceipts/emp1"));
+    batch.update(doc(db, "companies/co1/roster/co1_emp1"), { leftAt: new Date().toISOString() });
+    batch.update(doc(db, "companies/co1"), { joinCode: code, joinCodeExpiresAt: LATER });
+    batch.set(doc(db, "joinCodes", code), { companyId: "co1", expiresAt: LATER });
+    batch.delete(doc(db, "joinCodes/ABCDE23456"));
+    return batch.commit();
+  };
+  const records = [
+    ...Array.from({ length: 12 }, (_, index) => `assignments/co1_emp1~a${index}`),
+    "signups/co1_emp1~old", "hours/h1", "availability/w1", "timeOff/t0",
+    "claims/co1_emp1", "directory/co1_emp1", "roster/co1_emp1",
+  ];
+  const manager = testEnv.authenticatedContext("owner1").firestore();
+  const other = testEnv.authenticatedContext("owner2").firestore();
+  const erase = (path: string) => deleteDoc(doc(manager, `companies/co1/${path}`));
+
+  for (const path of ["hours/h1", "claims/co1_emp1", "roster/co1_emp1", "signups/co1_emp1~old"]) {
+    await assertFails(erase(path));
+  }
+  await assertFails(remove("owner2"));
+  await assertFails(remove("emp2"));
+  await assertFails(deleteDoc(doc(other, "memberships/emp1")));
+  await assertFails(deleteDoc(doc(manager, "memberships/owner1")));
+  await assertSucceeds(remove("owner1"));
+
+  // Access is over, and neither the old code nor the old receipt lets them back in.
+  const removed = testEnv.authenticatedContext("emp1").firestore();
+  await assertFails(getDoc(doc(removed, "companies/co1/published/schedule")));
+  const join = writeBatch(removed);
+  join.set(doc(removed, "memberships/emp1"), {
+    userId: "emp1", companyId: "co1", employeeId: "co1_emp1", role: "EMPLOYEE",
+  });
+  join.set(doc(removed, "joinReceipts/emp1"), { companyId: "co1", code: "ABCDE23456", createdAt: Date.now() });
+  await assertFails(join.commit());
+
+  await assertFails(updateDoc(doc(manager, "companies/co1/roster/co1_emp1"), { leftAt: "" }));
+  await assertFails(deleteDoc(doc(other, "companies/co1/hours/h1")));
+  for (const path of records) await assertSucceeds(erase(path));
+});
+
+test("hours can be sent once per finished shift, and only by someone who was on it", async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    const co = (path: string) => doc(db, `companies/co1/${path}`);
+    for (const id of ["done", "planned", "notmine"]) {
+      await setDoc(co(`openings/${id}`), openingData(2, 1, EARLIER));
+    }
+    await setDoc(co("openings/later"), openingData(2, 1, LATER));
+    await setDoc(co("signups/co1_emp1~done"), selectedSignup("co1_emp1", "done"));
+    await setDoc(co("signups/co1_emp1~later"), selectedSignup("co1_emp1", "later"));
+    await setDoc(co("assignments/co1_emp1~planned"), { employeeId: "co1_emp1", shiftId: "planned" });
+  });
+  const db = testEnv.authenticatedContext("emp1").firestore();
+  const send = (shiftId: string, patch: Record<string, unknown> = {}, id = `co1_emp1~${shiftId}`) =>
+    setDoc(doc(db, `companies/co1/hours/${id}`), {
+      shiftId,
+      employeeId: "co1_emp1",
+      startTime: "09:00",
+      endTime: "17:00",
+      note: "",
+      status: "SUBMITTED",
+      submittedAt: "2026-10-27T18:00:00.000Z",
+      ...patch,
+    });
+
+  await assertFails(send("later"));
+  await assertFails(send("notmine"));
+  await assertFails(send("done", {}, "second-copy"));
+  await assertFails(send("done", { status: "APPROVED" }));
+  await assertFails(send("done", { endTime: "99:00" }));
+  await assertFails(send("done", { endTime: "09:00" }));
+  await assertSucceeds(send("done"));
+  await assertSucceeds(send("planned"));
+});
+
+test("employees fix hours until the manager approves, and corrections keep what was sent", async () => {
+  const own = "companies/co1/hours/own";
+  const employee = testEnv.authenticatedContext("emp1").firestore();
+  const manager = testEnv.authenticatedContext("owner1").firestore();
+  const otherManager = testEnv.authenticatedContext("owner2").firestore();
+  const approval = {
+    status: "APPROVED",
+    startTime: "09:30",
+    endTime: "17:00",
+    sentStartTime: "09:00",
+    sentEndTime: "18:00",
+    reviewNote: "You arrived at 09:30",
+    reviewedAt: "2026-10-28T08:00:00.000Z",
+  };
+
+  await assertSucceeds(updateDoc(doc(employee, own), { endTime: "18:00" }));
+  await assertFails(updateDoc(doc(employee, own), { shiftId: "shift2" }));
+  await assertFails(updateDoc(doc(employee, own), approval));
+  await assertFails(updateDoc(doc(employee, "companies/co1/hours/other"), { endTime: "18:00" }));
+
+  await assertFails(updateDoc(doc(otherManager, own), approval));
+  await assertFails(updateDoc(doc(manager, own), { endTime: "16:00" }));
+  await assertFails(updateDoc(doc(manager, own), { ...approval, sentEndTime: "17:00" }));
+  await assertFails(updateDoc(doc(manager, own), { ...approval, employeeId: "co1_other" }));
+  await assertSucceeds(updateDoc(doc(manager, own), approval));
+
+  await assertFails(updateDoc(doc(employee, own), { endTime: "19:00" }));
+  await assertFails(updateDoc(doc(manager, own), { ...approval, sentStartTime: "09:30" }));
+  await assertSucceeds(updateDoc(doc(manager, own), { ...approval, endTime: "17:30" }));
+});
+
+test("people can only book shifts in the areas their manager set", async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    for (const [id, area] of [["cook", "kitchen"], ["serve", "floor"], ["any", ""]]) {
+      await setDoc(doc(db, `companies/co1/openings/${id}`), { ...openingData(), area });
+    }
+  });
+  const employee = testEnv.authenticatedContext("emp1").firestore();
+  const manager = testEnv.authenticatedContext("owner1").firestore();
+  const own = "companies/co1/roster/co1_emp1";
+  const book = (shiftId: string) => {
+    const batch = writeBatch(employee);
+    const signupId = `co1_emp1~${shiftId}`;
+    batch.update(doc(employee, `companies/co1/openings/${shiftId}`), { taken: 1, heldSignupId: signupId });
+    batch.set(doc(employee, `companies/co1/signups/${signupId}`), selectedSignup("co1_emp1", shiftId));
+    batch.set(doc(employee, "companies/co1/claims/co1_emp1"), claimData("co1_emp1", [{ shiftId }]));
+    return batch.commit();
+  };
+  const cancelAll = () =>
+    testEnv.withSecurityRulesDisabled(async (context) => {
+      await deleteDoc(doc(context.firestore(), "companies/co1/claims/co1_emp1"));
+    });
+
+  await assertFails(updateDoc(doc(employee, own), { areas: ["floor"] }));
+  await assertFails(updateDoc(doc(manager, own), { areas: "kitchen" }));
+  await assertSucceeds(updateDoc(doc(manager, own), { areas: ["kitchen"] }));
+  await assertFails(updateDoc(doc(employee, own), { areas: deleteField() }));
+  await assertFails(updateDoc(doc(employee, "companies/co1/openings/serve"), { area: "kitchen" }));
+
+  await assertFails(book("serve"));
+  await assertSucceeds(book("cook"));
+  await cancelAll();
+  await assertSucceeds(book("any"));
+  await cancelAll();
+  await assertSucceeds(updateDoc(doc(manager, own), { areas: [] }));
+  await assertSucceeds(book("serve"));
+});
+
+test("joining again keeps the areas the manager set", async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await deleteDoc(doc(db, "memberships/emp1"));
+    await updateDoc(doc(db, "companies/co1/roster/co1_emp1"), {
+      areas: ["kitchen"],
+      leftAt: "2026-10-28T00:00:00.000Z",
+    });
+  });
+  const db = testEnv.authenticatedContext("emp1").firestore();
+  const rejoin = (merge: boolean) => {
+    const batch = writeBatch(db);
+    batch.set(doc(db, "memberships/emp1"), {
+      userId: "emp1", companyId: "co1", employeeId: "co1_emp1", role: "EMPLOYEE",
+    });
+    batch.set(doc(db, "joinReceipts/emp1"), { companyId: "co1", code: "ABCDE23456", createdAt: Date.now() });
+    const person = {
+      id: "co1_emp1", name: "Sam", role: "EMPLOYEE", companyId: "co1", createdAt: "2026-10-29T00:00:00.000Z",
+    };
+    const roster = doc(db, "companies/co1/roster/co1_emp1");
+    if (merge) batch.set(roster, { ...person, leftAt: deleteField() }, { merge: true });
+    else batch.set(roster, person);
+    return batch.commit();
+  };
+  await assertFails(rejoin(false));
+  await assertSucceeds(rejoin(true));
+  const saved = (await getDoc(doc(db, "companies/co1/roster/co1_emp1"))).data();
+  assert.deepEqual(saved?.areas, ["kitchen"]);
+  assert.equal(saved?.leftAt, undefined);
 });

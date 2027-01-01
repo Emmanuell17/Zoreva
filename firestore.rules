@@ -56,6 +56,31 @@ service cloud.firestore {
         && getAfter(companyPath(companyId)).data.get('closingAt', 0) > 0;
     }
 
+    function rosterPath(companyId, employeeId) {
+      return /databases/$(database)/documents/companies/$(companyId)/roster/$(employeeId);
+    }
+
+    // The person gives up their membership in this same write.
+    function leaving(companyId, employeeId) {
+      return signedIn()
+        && get(memberPath()).data.role == 'EMPLOYEE'
+        && get(memberPath()).data.companyId == companyId
+        && get(memberPath()).data.employeeId == employeeId
+        && !existsAfter(memberPath());
+    }
+
+    // Nobody can drop their access and still look like they are on the team.
+    function markedAsLeft(member) {
+      return !existsAfter(rosterPath(member.companyId, member.employeeId))
+        || getAfter(rosterPath(member.companyId, member.employeeId)).data.get('leftAt', '') != '';
+    }
+
+    // Once someone is marked as gone, the manager can erase what is left of their records.
+    function erasing(companyId, employeeId) {
+      return isManager(companyId)
+        && get(rosterPath(companyId, employeeId)).data.get('leftAt', '') != '';
+    }
+
     function companyGone(data) {
       return data.companyId is string
         && data.companyId.size() > 0
@@ -72,8 +97,10 @@ service cloud.firestore {
 
     function validOpening(data) {
       return data.keys().hasOnly([
-          'slots', 'taken', 'date', 'startTime', 'endTime', 'endAt', 'heldSignupId', 'startMin', 'endMin', 'timeZone'
+          'slots', 'taken', 'date', 'startTime', 'endTime', 'endAt', 'heldSignupId', 'startMin', 'endMin', 'timeZone', 'area'
         ])
+        && data.get('area', '') is string
+        && data.get('area', '').size() <= 40
         && (
           !data.keys().hasAny(['startMin', 'endMin'])
           || (
@@ -112,6 +139,15 @@ service cloud.firestore {
         && data.heldSignupId.size() < 400;
     }
 
+    // People without areas can work anywhere, and a shift without an area is open to everyone.
+    function worksInArea(companyId, employeeId, shiftId) {
+      let area = get(openingPath(companyId, shiftId)).data.get('area', '');
+      return area == ''
+        || !exists(rosterPath(companyId, employeeId))
+        || get(rosterPath(companyId, employeeId)).data.get('areas', []).size() == 0
+        || area in get(rosterPath(companyId, employeeId)).data.areas;
+    }
+
     function claimsSeat(companyId, shiftId) {
       return isEmployee(companyId)
         && request.resource.data.taken == resource.data.taken + 1
@@ -125,15 +161,19 @@ service cloud.firestore {
         && resource.data.endAt > request.time.toMillis();
     }
 
+    // People give up their own seat. The manager can take anyone off a shift.
     function releasesSeat(companyId, shiftId) {
-      return isEmployee(companyId)
+      return isMember(companyId)
         && request.resource.data.taken == resource.data.taken - 1
         && request.resource.data.taken >= 0
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['taken', 'heldSignupId'])
         && request.resource.data.heldSignupId.size() > 0
         && exists(signupPath(companyId, request.resource.data.heldSignupId))
         && !existsAfter(signupPath(companyId, request.resource.data.heldSignupId))
-        && get(signupPath(companyId, request.resource.data.heldSignupId)).data.employeeId == memberData().employeeId
+        && (
+          isManager(companyId)
+          || get(signupPath(companyId, request.resource.data.heldSignupId)).data.employeeId == memberData().employeeId
+        )
         && get(signupPath(companyId, request.resource.data.heldSignupId)).data.shiftId == shiftId;
     }
 
@@ -185,26 +225,15 @@ service cloud.firestore {
         );
     }
 
-    function sameBooking(left, right) {
-      return left.shiftId == right.shiftId
-        && left.date == right.date
-        && left.startTime == right.startTime
-        && left.endTime == right.endTime;
-    }
-
-    function bothBounded(left, right) {
-      return left.keys().hasAll(['startMin', 'endMin'])
-        && right.keys().hasAll(['startMin', 'endMin']);
-    }
-
-    function timesCross(left, right) {
-      return left.shiftId != right.shiftId && (
-        bothBounded(left, right)
-          ? (left.startMin < right.endMin && right.startMin < left.endMin)
+    // Two shifts by the same person clash when they are the same shift or their times cross.
+    function clashes(held, added) {
+      return held.shiftId == added.shiftId || (
+        held.get('endMin', 0) > 0 && added.get('endMin', 0) > 0
+          ? (held.startMin < added.endMin && added.startMin < held.endMin)
           : (
-            left.date == right.date
-            && left.startTime < right.endTime
-            && right.startTime < left.endTime
+            held.date == added.date
+            && held.startTime < added.endTime
+            && added.startTime < held.endTime
           )
       );
     }
@@ -224,100 +253,46 @@ service cloud.firestore {
         || (bookings.size() > 11 && bookings[11].shiftId == shiftId);
     }
 
-    function hasBooking(bookings, booking) {
-      return (bookings.size() > 0 && sameBooking(bookings[0], booking))
-        || (bookings.size() > 1 && sameBooking(bookings[1], booking))
-        || (bookings.size() > 2 && sameBooking(bookings[2], booking))
-        || (bookings.size() > 3 && sameBooking(bookings[3], booking))
-        || (bookings.size() > 4 && sameBooking(bookings[4], booking))
-        || (bookings.size() > 5 && sameBooking(bookings[5], booking))
-        || (bookings.size() > 6 && sameBooking(bookings[6], booking))
-        || (bookings.size() > 7 && sameBooking(bookings[7], booking))
-        || (bookings.size() > 8 && sameBooking(bookings[8], booking))
-        || (bookings.size() > 9 && sameBooking(bookings[9], booking))
-        || (bookings.size() > 10 && sameBooking(bookings[10], booking))
-        || (bookings.size() > 11 && sameBooking(bookings[11], booking));
-    }
-
+    // The earlier bookings are unchanged and still come first.
     function prefixKept(before, after) {
-      return (before.size() < 1 || sameBooking(before[0], after[0]))
-        && (before.size() < 2 || sameBooking(before[1], after[1]))
-        && (before.size() < 3 || sameBooking(before[2], after[2]))
-        && (before.size() < 4 || sameBooking(before[3], after[3]))
-        && (before.size() < 5 || sameBooking(before[4], after[4]))
-        && (before.size() < 6 || sameBooking(before[5], after[5]))
-        && (before.size() < 7 || sameBooking(before[6], after[6]))
-        && (before.size() < 8 || sameBooking(before[7], after[7]))
-        && (before.size() < 9 || sameBooking(before[8], after[8]))
-        && (before.size() < 10 || sameBooking(before[9], after[9]))
-        && (before.size() < 11 || sameBooking(before[10], after[10]))
-        && (before.size() < 12 || sameBooking(before[11], after[11]));
+      return before.size() == 0 || after[0:before.size()] == before;
     }
 
-    function overlapsHeld(before, added) {
-      return (before.size() > 0 && timesCross(before[0], added))
-        || (before.size() > 1 && timesCross(before[1], added))
-        || (before.size() > 2 && timesCross(before[2], added))
-        || (before.size() > 3 && timesCross(before[3], added))
-        || (before.size() > 4 && timesCross(before[4], added))
-        || (before.size() > 5 && timesCross(before[5], added))
-        || (before.size() > 6 && timesCross(before[6], added))
-        || (before.size() > 7 && timesCross(before[7], added))
-        || (before.size() > 8 && timesCross(before[8], added))
-        || (before.size() > 9 && timesCross(before[9], added))
-        || (before.size() > 10 && timesCross(before[10], added))
-        || (before.size() > 11 && timesCross(before[11], added));
+    function clashesWithHeld(held, added) {
+      let size = held.size();
+      return (size > 0 && clashes(held[0], added))
+        || (size > 1 && clashes(held[1], added))
+        || (size > 2 && clashes(held[2], added))
+        || (size > 3 && clashes(held[3], added))
+        || (size > 4 && clashes(held[4], added))
+        || (size > 5 && clashes(held[5], added))
+        || (size > 6 && clashes(held[6], added))
+        || (size > 7 && clashes(held[7], added))
+        || (size > 8 && clashes(held[8], added))
+        || (size > 9 && clashes(held[9], added))
+        || (size > 10 && clashes(held[10], added))
+        || (size > 11 && clashes(held[11], added));
     }
 
-    function othersKept(before, after, shiftId) {
-      return (before.size() < 1 || before[0].shiftId == shiftId || hasBooking(after, before[0]))
-        && (before.size() < 2 || before[1].shiftId == shiftId || hasBooking(after, before[1]))
-        && (before.size() < 3 || before[2].shiftId == shiftId || hasBooking(after, before[2]))
-        && (before.size() < 4 || before[3].shiftId == shiftId || hasBooking(after, before[3]))
-        && (before.size() < 5 || before[4].shiftId == shiftId || hasBooking(after, before[4]))
-        && (before.size() < 6 || before[5].shiftId == shiftId || hasBooking(after, before[5]))
-        && (before.size() < 7 || before[6].shiftId == shiftId || hasBooking(after, before[6]))
-        && (before.size() < 8 || before[7].shiftId == shiftId || hasBooking(after, before[7]))
-        && (before.size() < 9 || before[8].shiftId == shiftId || hasBooking(after, before[8]))
-        && (before.size() < 10 || before[9].shiftId == shiftId || hasBooking(after, before[9]))
-        && (before.size() < 11 || before[10].shiftId == shiftId || hasBooking(after, before[10]))
-        && (before.size() < 12 || before[11].shiftId == shiftId || hasBooking(after, before[11]));
-    }
-
-    function claimReleased(before, after, shiftId) {
+    // Firestore stops at 1000 expressions per request, so these compare whole lists.
+    function dropsOneBooking(before, after) {
       return before.keys().hasOnly(['employeeId', 'bookings'])
         && after.keys().hasOnly(['employeeId', 'bookings'])
         && before.bookings is list
         && after.bookings is list
         && before.employeeId == after.employeeId
         && before.bookings.size() == after.bookings.size() + 1
-        && hasShift(before.bookings, shiftId)
-        && !hasShift(after.bookings, shiftId)
-        && othersKept(before.bookings, after.bookings, shiftId);
+        && before.bookings.hasAll(after.bookings)
+        && before.bookings.removeAll(after.bookings).size() == 1;
     }
 
-    function releasedAt(companyId, employeeId, index) {
-      return claimReleased(resource.data, request.resource.data, resource.data.bookings[index].shiftId)
-        && exists(signupPath(companyId, employeeId + '~' + resource.data.bookings[index].shiftId))
-        && !existsAfter(signupPath(companyId, employeeId + '~' + resource.data.bookings[index].shiftId));
+    function droppedShift(before, after) {
+      return before.bookings.removeAll(after.bookings)[0].shiftId;
     }
 
-    function releasesClaim(companyId, employeeId) {
-      return request.resource.data.bookings.size() + 1 == resource.data.bookings.size()
-        && (
-          (resource.data.bookings.size() > 0 && releasedAt(companyId, employeeId, 0))
-          || (resource.data.bookings.size() > 1 && releasedAt(companyId, employeeId, 1))
-          || (resource.data.bookings.size() > 2 && releasedAt(companyId, employeeId, 2))
-          || (resource.data.bookings.size() > 3 && releasedAt(companyId, employeeId, 3))
-          || (resource.data.bookings.size() > 4 && releasedAt(companyId, employeeId, 4))
-          || (resource.data.bookings.size() > 5 && releasedAt(companyId, employeeId, 5))
-          || (resource.data.bookings.size() > 6 && releasedAt(companyId, employeeId, 6))
-          || (resource.data.bookings.size() > 7 && releasedAt(companyId, employeeId, 7))
-          || (resource.data.bookings.size() > 8 && releasedAt(companyId, employeeId, 8))
-          || (resource.data.bookings.size() > 9 && releasedAt(companyId, employeeId, 9))
-          || (resource.data.bookings.size() > 10 && releasedAt(companyId, employeeId, 10))
-          || (resource.data.bookings.size() > 11 && releasedAt(companyId, employeeId, 11))
-        );
+    function claimReleased(before, after, shiftId) {
+      return dropsOneBooking(before, after)
+        && droppedShift(before, after) == shiftId;
     }
 
     function validCompany(data) {
@@ -333,6 +308,7 @@ service cloud.firestore {
           'joinCode',
           'joinCodeExpiresAt',
           'timezone',
+          'venueType',
           'closingAt'
         ])
         && (
@@ -343,6 +319,10 @@ service cloud.firestore {
             && data.timezone.size() < 64
             && data.timezone.matches('^[A-Za-z0-9_+\\-/]+$')
           )
+        )
+        && (
+          !data.keys().hasAny(['venueType'])
+          || (data.venueType is string && data.venueType.matches('^[a-z-]{1,30}$'))
         )
         && (
           !data.keys().hasAny(['closingAt'])
@@ -434,12 +414,17 @@ service cloud.firestore {
         allow delete: if closing(companyId);
       }
 
+      function validAreas(data) {
+        return data.get('areas', []) is list && data.get('areas', []).size() <= 20;
+      }
+
       match /roster/{employeeId} {
         allow read: if isMember(companyId);
 
         allow create: if request.resource.data.keys().hasOnly([
-            'id', 'name', 'role', 'companyId', 'createdAt'
+            'id', 'name', 'role', 'companyId', 'createdAt', 'areas'
           ])
+          && validAreas(request.resource.data)
           && request.resource.data.id == employeeId
           && request.resource.data.companyId == companyId
           && request.resource.data.role == 'EMPLOYEE'
@@ -456,6 +441,7 @@ service cloud.firestore {
               isEmployee(companyId)
               && employeeId == companyId + '_' + request.auth.uid
               && memberData().employeeId == employeeId
+              && !request.resource.data.keys().hasAny(['areas'])
             )
           );
 
@@ -467,20 +453,41 @@ service cloud.firestore {
               && request.resource.data.id == resource.data.id
               && request.resource.data.companyId == resource.data.companyId
               && request.resource.data.keys().hasOnly([
-                'id', 'name', 'role', 'companyId', 'createdAt'
+                'id', 'name', 'role', 'companyId', 'createdAt', 'leftAt', 'areas'
               ])
+              && validAreas(request.resource.data)
+              && (
+                !resource.data.keys().hasAny(['leftAt'])
+                || request.resource.data.get('leftAt', '') == resource.data.leftAt
+              )
             )
             || (
               isEmployee(companyId)
               && employeeId == memberData().employeeId
-              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name'])
+              && (
+                request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name'])
+                || (
+                  // Someone who left and joined again with the same account.
+                  resource.data.keys().hasAny(['leftAt'])
+                  && !request.resource.data.keys().hasAny(['leftAt'])
+                  && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'createdAt', 'leftAt'])
+                  && request.resource.data.createdAt is string
+                  && request.resource.data.createdAt.size() < 40
+                )
+              )
+            )
+            || (
+              leaving(companyId, employeeId)
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['leftAt'])
             )
           )
           && request.resource.data.name is string
           && request.resource.data.name.size() > 0
-          && request.resource.data.name.size() < 120;
+          && request.resource.data.name.size() < 120
+          && request.resource.data.get('leftAt', '') is string
+          && request.resource.data.get('leftAt', '').size() < 40;
 
-        allow delete: if closing(companyId);
+        allow delete: if closing(companyId) || erasing(companyId, employeeId);
       }
 
       match /directory/{employeeId} {
@@ -511,7 +518,9 @@ service cloud.firestore {
           && request.resource.data.email.size() > 3
           && request.resource.data.email.size() < 200;
 
-        allow delete: if closing(companyId);
+        allow delete: if closing(companyId)
+          || erasing(companyId, employeeId)
+          || leaving(companyId, employeeId);
       }
 
       match /openings/{shiftId} {
@@ -540,107 +549,76 @@ service cloud.firestore {
           || (isEmployee(companyId) && employeeId == memberData().employeeId);
         allow list: if isManager(companyId);
 
-        allow create: if isEmployee(companyId)
-          && employeeId == memberData().employeeId
-          && request.resource.data.keys().hasOnly(['employeeId', 'bookings'])
+        allow create: if request.resource.data.keys().hasOnly(['employeeId', 'bookings'])
           && request.resource.data.employeeId == employeeId
           && request.resource.data.bookings is list
           && request.resource.data.bookings.size() == 1
-          && validBooking(request.resource.data.bookings[0])
-          && matchesOpening(
-            request.resource.data.bookings[0],
-            get(openingPath(companyId, request.resource.data.bookings[0].shiftId)).data
-          )
-          && existsAfter(signupPath(companyId, employeeId + '~' + request.resource.data.bookings[0].shiftId))
-          || managerAddsClaim(companyId, employeeId);
+          && addsBooking(companyId, employeeId, [], request.resource.data.bookings);
 
-        allow update: if isEmployee(companyId)
-          && employeeId == memberData().employeeId
-          && request.resource.data.keys().hasOnly(['employeeId', 'bookings'])
+        allow update: if request.resource.data.keys().hasOnly(['employeeId', 'bookings'])
+          && resource.data.keys().hasOnly(['employeeId', 'bookings'])
           && request.resource.data.employeeId == employeeId
           && resource.data.employeeId == employeeId
-          && resource.data.keys().hasOnly(['employeeId', 'bookings'])
           && request.resource.data.bookings is list
           && resource.data.bookings is list
           && (
-            (
-              request.resource.data.bookings.size() == resource.data.bookings.size() + 1
-              && request.resource.data.bookings.size() <= 12
-              && prefixKept(resource.data.bookings, request.resource.data.bookings)
-              && validBooking(request.resource.data.bookings[resource.data.bookings.size()])
-              && !hasShift(resource.data.bookings, request.resource.data.bookings[resource.data.bookings.size()].shiftId)
-              && !overlapsHeld(resource.data.bookings, request.resource.data.bookings[resource.data.bookings.size()])
-              && matchesOpening(
-                request.resource.data.bookings[resource.data.bookings.size()],
-                get(openingPath(companyId, request.resource.data.bookings[resource.data.bookings.size()].shiftId)).data
-              )
-              && existsAfter(signupPath(companyId, employeeId + '~' + request.resource.data.bookings[resource.data.bookings.size()].shiftId))
-            )
-            || releasesClaim(companyId, employeeId)
-          )
-          || managerAddsClaim(companyId, employeeId)
-          || managerReleasesClaim(companyId, employeeId);
+            request.resource.data.bookings.size() > resource.data.bookings.size()
+              ? addsBooking(companyId, employeeId, resource.data.bookings, request.resource.data.bookings)
+              : removesBooking(companyId, employeeId)
+          );
 
-        allow delete: if closing(companyId);
+        allow delete: if closing(companyId)
+          || erasing(companyId, employeeId)
+          || leaving(companyId, employeeId);
+      }
+
+      function ownClaim(companyId, employeeId) {
+        return isEmployee(companyId) && employeeId == memberData().employeeId;
+      }
+
+      // An employee books by creating a signup. A manager books by creating an assignment.
+      function addsBooking(companyId, employeeId, held, next) {
+        let added = next[held.size()];
+        return next.size() == held.size() + 1
+          && next.size() <= 12
+          && validBooking(added)
+          && prefixKept(held, next)
+          && !clashesWithHeld(held, added)
+          && matchesOpening(added, getAfter(openingPath(companyId, added.shiftId)).data)
+          && (
+            ownClaim(companyId, employeeId)
+              ? existsAfter(signupPath(companyId, employeeId + '~' + added.shiftId))
+              : (
+                isManager(companyId)
+                && existsAfter(assignmentPath(companyId, employeeId, added.shiftId))
+              )
+          );
+      }
+
+      // A booking leaves with its signup or assignment, or once the shift has ended.
+      function removesBooking(companyId, employeeId) {
+        let shiftId = droppedShift(resource.data, request.resource.data);
+        return dropsOneBooking(resource.data, request.resource.data)
+          && (
+            (
+              ownClaim(companyId, employeeId)
+              && exists(signupPath(companyId, employeeId + '~' + shiftId))
+              && !existsAfter(signupPath(companyId, employeeId + '~' + shiftId))
+            )
+            || (
+              isManager(companyId)
+              && !existsAfter(assignmentPath(companyId, employeeId, shiftId))
+              && !existsAfter(signupPath(companyId, employeeId + '~' + shiftId))
+            )
+            || (
+              (ownClaim(companyId, employeeId) || isManager(companyId))
+              && get(openingPath(companyId, shiftId)).data.endAt <= request.time.toMillis()
+            )
+          );
       }
 
       function assignmentPath(companyId, employeeId, shiftId) {
         return /databases/$(database)/documents/companies/$(companyId)/assignments/$(employeeId + '~' + shiftId);
-      }
-
-      function managerAddsClaim(companyId, employeeId) {
-        return isManager(companyId)
-          && request.resource.data.keys().hasOnly(['employeeId', 'bookings'])
-          && request.resource.data.employeeId == employeeId
-          && request.resource.data.bookings is list
-          && request.resource.data.bookings.size() > 0
-          && request.resource.data.bookings.size() <= 12
-          && validBooking(request.resource.data.bookings[request.resource.data.bookings.size() - 1])
-          && matchesOpening(
-            request.resource.data.bookings[request.resource.data.bookings.size() - 1],
-            getAfter(openingPath(companyId, request.resource.data.bookings[request.resource.data.bookings.size() - 1].shiftId)).data
-          )
-          && existsAfter(assignmentPath(
-            companyId,
-            employeeId,
-            request.resource.data.bookings[request.resource.data.bookings.size() - 1].shiftId
-          ))
-          && (
-            !exists(claimPath(companyId, employeeId))
-            || (
-              resource.data.keys().hasOnly(['employeeId', 'bookings'])
-              && resource.data.employeeId == employeeId
-              && resource.data.bookings is list
-              && request.resource.data.bookings.size() == resource.data.bookings.size() + 1
-              && prefixKept(resource.data.bookings, request.resource.data.bookings)
-              && !hasShift(resource.data.bookings, request.resource.data.bookings[resource.data.bookings.size()].shiftId)
-              && !overlapsHeld(resource.data.bookings, request.resource.data.bookings[resource.data.bookings.size()])
-            )
-          );
-      }
-
-      function managerReleasedAt(companyId, employeeId, index) {
-        return claimReleased(resource.data, request.resource.data, resource.data.bookings[index].shiftId)
-          && !existsAfter(assignmentPath(companyId, employeeId, resource.data.bookings[index].shiftId));
-      }
-
-      function managerReleasesClaim(companyId, employeeId) {
-        return isManager(companyId)
-          && request.resource.data.bookings.size() + 1 == resource.data.bookings.size()
-          && (
-            (resource.data.bookings.size() > 0 && managerReleasedAt(companyId, employeeId, 0))
-            || (resource.data.bookings.size() > 1 && managerReleasedAt(companyId, employeeId, 1))
-            || (resource.data.bookings.size() > 2 && managerReleasedAt(companyId, employeeId, 2))
-            || (resource.data.bookings.size() > 3 && managerReleasedAt(companyId, employeeId, 3))
-            || (resource.data.bookings.size() > 4 && managerReleasedAt(companyId, employeeId, 4))
-            || (resource.data.bookings.size() > 5 && managerReleasedAt(companyId, employeeId, 5))
-            || (resource.data.bookings.size() > 6 && managerReleasedAt(companyId, employeeId, 6))
-            || (resource.data.bookings.size() > 7 && managerReleasedAt(companyId, employeeId, 7))
-            || (resource.data.bookings.size() > 8 && managerReleasedAt(companyId, employeeId, 8))
-            || (resource.data.bookings.size() > 9 && managerReleasedAt(companyId, employeeId, 9))
-            || (resource.data.bookings.size() > 10 && managerReleasedAt(companyId, employeeId, 10))
-            || (resource.data.bookings.size() > 11 && managerReleasedAt(companyId, employeeId, 11))
-          );
       }
 
       match /assignments/{assignmentId} {
@@ -661,12 +639,22 @@ service cloud.firestore {
             getAfter(openingPath(companyId, request.resource.data.shiftId)).data
           )
           && existsAfter(claimPath(companyId, request.resource.data.employeeId))
-          && hasBooking(
+          && hasShift(
             getAfter(claimPath(companyId, request.resource.data.employeeId)).data.bookings,
-            request.resource.data
+            request.resource.data.shiftId
           );
-        allow update: if false;
+
+        // The person on the shift confirms once. Nothing else about it can change.
+        allow update: if isEmployee(companyId)
+          && resource.data.employeeId == memberData().employeeId
+          && !resource.data.keys().hasAny(['confirmedAt'])
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['confirmedAt'])
+          && request.resource.data.confirmedAt is string
+          && request.resource.data.confirmedAt.size() < 40;
+
         allow delete: if closing(companyId)
+          || erasing(companyId, resource.data.employeeId)
+          || leaving(companyId, resource.data.employeeId)
           || (
             isManager(companyId)
             && resource.data.employeeId is string
@@ -701,6 +689,7 @@ service cloud.firestore {
           && get(openingPath(companyId, request.resource.data.shiftId)).data.endAt > request.time.toMillis()
           && getAfter(openingPath(companyId, request.resource.data.shiftId)).data.taken == get(openingPath(companyId, request.resource.data.shiftId)).data.taken + 1
           && getAfter(openingPath(companyId, request.resource.data.shiftId)).data.heldSignupId == signupId
+          && worksInArea(companyId, request.resource.data.employeeId, request.resource.data.shiftId)
           && existsAfter(claimPath(companyId, request.resource.data.employeeId));
 
         allow update: if isEmployee(companyId)
@@ -715,8 +704,10 @@ service cloud.firestore {
           ])
           && request.resource.data.confirmedAt is string;
 
-        allow delete: if closing(companyId) || isEmployee(companyId)
-          && resource.data.employeeId == memberData().employeeId
+        allow delete: if closing(companyId) || erasing(companyId, resource.data.employeeId) || (
+            isManager(companyId)
+            || (isEmployee(companyId) && resource.data.employeeId == memberData().employeeId)
+          )
           && exists(openingPath(companyId, resource.data.shiftId))
           && getAfter(openingPath(companyId, resource.data.shiftId)).data.taken == get(openingPath(companyId, resource.data.shiftId)).data.taken - 1
           && getAfter(openingPath(companyId, resource.data.shiftId)).data.heldSignupId == signupId
@@ -730,6 +721,22 @@ service cloud.firestore {
           );
       }
 
+      function workedTimes(data) {
+        return data.startTime is string
+          && data.startTime.matches('^([01]?[0-9]|2[0-3]):[0-5][0-9]$')
+          && data.endTime is string
+          && data.endTime.matches('^([01]?[0-9]|2[0-3]):[0-5][0-9]$')
+          && data.startTime != data.endTime;
+      }
+
+      function sentHours(data) {
+        return workedTimes(data)
+          && data.note is string
+          && data.note.size() <= 500
+          && data.submittedAt is string
+          && data.submittedAt.size() < 40;
+      }
+
       match /hours/{hoursId} {
         allow read: if isManager(companyId)
           || (
@@ -737,6 +744,7 @@ service cloud.firestore {
             && resource.data.employeeId == memberData().employeeId
           );
 
+        // Once per person and shift, only by someone who was on it, and only after it ended.
         allow create: if isEmployee(companyId)
           && request.resource.data.keys().hasOnly([
             'shiftId', 'employeeId', 'startTime', 'endTime', 'note', 'status', 'submittedAt'
@@ -746,17 +754,39 @@ service cloud.firestore {
           && request.resource.data.shiftId is string
           && request.resource.data.shiftId.size() > 0
           && request.resource.data.shiftId.size() < 120
-          && request.resource.data.startTime is string
-          && request.resource.data.startTime.size() < 16
-          && request.resource.data.endTime is string
-          && request.resource.data.endTime.size() < 16
-          && request.resource.data.note is string
-          && request.resource.data.note.size() <= 500
-          && request.resource.data.submittedAt is string
-          && request.resource.data.submittedAt.size() < 40;
+          && hoursId == request.resource.data.employeeId + '~' + request.resource.data.shiftId
+          && sentHours(request.resource.data)
+          && get(openingPath(companyId, request.resource.data.shiftId)).data.endAt <= request.time.toMillis()
+          && (
+            exists(signupPath(companyId, hoursId))
+            || exists(assignmentPath(companyId, request.resource.data.employeeId, request.resource.data.shiftId))
+          );
 
-        allow update: if false;
-        allow delete: if closing(companyId);
+        // The employee can fix the entry until it is approved. The manager approves it,
+        // with other times if needed, and what the employee sent stays on record.
+        allow update: if (
+            isEmployee(companyId)
+            && resource.data.employeeId == memberData().employeeId
+            && resource.data.status == 'SUBMITTED'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'startTime', 'endTime', 'note', 'submittedAt'
+            ])
+            && sentHours(request.resource.data)
+          ) || (
+            isManager(companyId)
+            && request.resource.data.status == 'APPROVED'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'status', 'startTime', 'endTime', 'sentStartTime', 'sentEndTime', 'reviewNote', 'reviewedAt'
+            ])
+            && workedTimes(request.resource.data)
+            && request.resource.data.sentStartTime == resource.data.get('sentStartTime', resource.data.startTime)
+            && request.resource.data.sentEndTime == resource.data.get('sentEndTime', resource.data.endTime)
+            && request.resource.data.reviewNote is string
+            && request.resource.data.reviewNote.size() <= 200
+            && request.resource.data.reviewedAt is string
+            && request.resource.data.reviewedAt.size() < 40
+          );
+        allow delete: if closing(companyId) || erasing(companyId, resource.data.employeeId);
       }
 
       match /availability/{windowId} {
@@ -811,6 +841,7 @@ service cloud.firestore {
           );
 
         allow delete: if closing(companyId)
+          || erasing(companyId, resource.data.employeeId)
           || (isEmployee(companyId) && resource.data.employeeId == memberData().employeeId);
       }
 
@@ -853,6 +884,8 @@ service cloud.firestore {
           && request.resource.data.reviewedAt is string;
 
         allow delete: if closing(companyId)
+          || erasing(companyId, resource.data.employeeId)
+          || leaving(companyId, resource.data.employeeId)
           || (
             isEmployee(companyId)
             && resource.data.employeeId == memberData().employeeId
@@ -865,9 +898,18 @@ service cloud.firestore {
       allow get: if signedIn() && request.auth.uid == userId;
       allow list: if false;
       allow update: if false;
-      allow delete: if signedIn()
-        && request.auth.uid == userId
-        && companyGone(resource.data);
+      // An employee can leave, and the manager can end an employee's access.
+      allow delete: if signedIn() && (
+        resource == null
+        || (
+          request.auth.uid == userId
+          && (
+            companyGone(resource.data)
+            || (resource.data.role == 'EMPLOYEE' && markedAsLeft(resource.data))
+          )
+        )
+        || (resource.data.role == 'EMPLOYEE' && isManager(resource.data.companyId))
+      );
 
       allow create: if signedIn()
         && request.auth.uid == userId
@@ -898,9 +940,15 @@ service cloud.firestore {
     match /joinReceipts/{userId} {
       allow get, list: if false;
       allow update: if false;
-      allow delete: if signedIn()
-        && request.auth.uid == userId
-        && companyGone(resource.data);
+      // A receipt is only needed while the membership it created exists.
+      allow delete: if signedIn() && (
+        resource == null
+        || (
+          request.auth.uid == userId
+          && (!existsAfter(memberPath()) || companyGone(resource.data))
+        )
+        || isManager(resource.data.companyId)
+      );
       allow create: if signedIn()
         && request.auth.uid == userId
         && request.resource.data.keys().hasOnly(['companyId', 'code', 'createdAt'])
@@ -942,9 +990,10 @@ service cloud.firestore {
         && getAfter(companyPath(request.resource.data.companyId)).data.ownerId == request.auth.uid;
 
       allow update: if false;
-      allow delete: if signedIn()
-        && resource.data.companyId is string
-        && isManager(resource.data.companyId);
+      allow delete: if signedIn() && (
+        resource == null
+        || (resource.data.companyId is string && isManager(resource.data.companyId))
+      );
     }
 
     match /owners/{ownerId} {

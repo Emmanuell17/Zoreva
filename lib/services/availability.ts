@@ -16,6 +16,7 @@ import {
   withoutAvailability,
   withoutPendingTimeOff,
 } from "@/lib/availability/flow";
+import { uniqueId } from "@/lib/unique-id";
 import type { TimeOffStatus } from "@/types";
 
 type Result = { ok: true } | { ok: false; reason: string };
@@ -103,7 +104,7 @@ export async function saveAvailabilityWindow(input: {
   if (!company) return { ok: false, reason: "Join a team before saving availability." };
   const prepared = prepareAvailabilityWindow({
     ...input,
-    id: `availability_${Date.now()}`,
+    id: uniqueId("availability"),
     updatedAt: new Date().toISOString(),
   });
   if (!prepared.ok) return prepared;
@@ -168,7 +169,7 @@ export async function requestTimeOff(input: {
   if (!company) return { ok: false, reason: "Join a team before requesting time off." };
   const prepared = prepareTimeOffRequest({
     ...input,
-    id: `timeoff_${Date.now()}`,
+    id: uniqueId("timeoff"),
     createdAt: new Date().toISOString(),
   });
   if (!prepared.ok) return prepared;

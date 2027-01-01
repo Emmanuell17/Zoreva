@@ -1,6 +1,10 @@
-import { clockMinutes, shiftsOverlap } from "@/lib/time/interval";
+import { addCivilDays, clockMinutes, shiftsOverlap } from "@/lib/time/interval";
 import { calendarDayInZone, DEFAULT_BUSINESS_TIMEZONE, shiftEndUtc } from "@/lib/time/zoned";
+import { areaKey } from "@/lib/shifts/areas";
 import type { HoursEntry, Shift, ShiftSignup } from "@/types";
+
+/** Finished shifts stay this long so hours, history and "copy last week" keep working. */
+export const SCHEDULE_RETENTION_DAYS = 35;
 
 export function toDate(value: string | Date): Date {
   return typeof value === "string" ? new Date(value) : value;
@@ -24,10 +28,14 @@ export function calendarDayKey(value: string | Date): string {
   return `${year}-${month}-${day}`;
 }
 
-export function isSameShiftSlot(
-  a: { date: string | Date; startTime: string; endTime: string },
-  b: { date: string | Date; startTime: string; endTime: string },
-): boolean {
+type ShiftSlot = { date: string | Date; startTime: string; endTime: string; area?: string | null };
+
+/** The same shift twice: same day, same times and same area. */
+export function isSameShiftSlot(a: ShiftSlot, b: ShiftSlot): boolean {
+  return isSameShiftTime(a, b) && areaKey(a.area) === areaKey(b.area);
+}
+
+export function isSameShiftTime(a: ShiftSlot, b: ShiftSlot): boolean {
   return (
     calendarDayKey(a.date) === calendarDayKey(b.date) &&
     a.startTime === b.startTime &&
@@ -56,8 +64,12 @@ export function isShiftDatePassed(
   return calendarDayKey(date) < calendarDayKey(now);
 }
 
-export function isUpcomingShift(shift: Shift, now = new Date()): boolean {
-  return !isPastShift(shift, now);
+export function isUpcomingShift(
+  shift: Shift,
+  now = new Date(),
+  timeZone: string = DEFAULT_BUSINESS_TIMEZONE,
+): boolean {
+  return !isPastShift(shift, now, timeZone);
 }
 
 export function isPastShift(
@@ -74,21 +86,25 @@ function shiftEndInstant(shift: Pick<Shift, "date" | "startTime" | "endTime">, t
   return shiftEndUtc(calendarDayKey(shift.date), shift.startTime, shift.endTime, timeZone);
 }
 
-/** A shift is removed only after it has finished and the company-local day of that end is over. */
+/**
+ * A shift is removed once the company-local day it ended on is more than
+ * `keepDays` days ago.
+ */
 export function isShiftCleared(
   shift: Shift,
   now = new Date(),
   timeZone: string = DEFAULT_BUSINESS_TIMEZONE,
+  keepDays = SCHEDULE_RETENTION_DAYS,
 ): boolean {
   if (!isPastShift(shift, now, timeZone)) return false;
+  const lastKept = (day: string) => addCivilDays(day, keepDays) ?? day;
   const instant = shiftEndInstant(shift, timeZone);
-  if (instant === null) {
-    return calendarDayKey(shiftDateTime(shift, "end")) < calendarDayKey(now);
-  }
+  const localEndDay = calendarDayKey(shiftDateTime(shift, "end"));
+  if (instant === null) return lastKept(localEndDay) < calendarDayKey(now);
   const endDay = calendarDayInZone(instant, timeZone);
   const today = calendarDayInZone(now.getTime(), timeZone);
-  if (!endDay || !today) return calendarDayKey(shiftDateTime(shift, "end")) < calendarDayKey(now);
-  return endDay < today;
+  if (!endDay || !today) return lastKept(localEndDay) < calendarDayKey(now);
+  return lastKept(endDay) < today;
 }
 
 export function prunePassedSchedule<T extends {
@@ -96,11 +112,11 @@ export function prunePassedSchedule<T extends {
   shifts: Shift[];
   signups: ShiftSignup[];
   hours: HoursEntry[];
-}>(company: T, now = new Date()): T | null {
+}>(company: T, now = new Date(), keepDays = SCHEDULE_RETENTION_DAYS): T | null {
   const timeZone = company.timezone || DEFAULT_BUSINESS_TIMEZONE;
   const expired = new Set(
     company.shifts
-      .filter((shift) => isShiftCleared(shift, now, timeZone))
+      .filter((shift) => isShiftCleared(shift, now, timeZone, keepDays))
       .map((shift) => shift.id),
   );
   if (expired.size === 0) return null;
@@ -125,24 +141,12 @@ export function formatHourCount(hours: number): string {
   return `${rounded} ${hours === 1 ? "hour" : "hours"}`;
 }
 
-export function timesOverlap(
-  startA: string,
-  endA: string,
-  startB: string,
-  endB: string,
-): boolean {
-  return startA < endB && startB < endA;
-}
-
-export function sameShiftDay(a: Shift, b: Shift): boolean {
-  return startOfDay(toDate(a.date)).getTime() === startOfDay(toDate(b.date)).getTime();
-}
-
 export function sortShifts(shifts: Shift[]): Shift[] {
   return [...shifts].sort(
     (a, b) =>
-      toDate(a.date).getTime() - toDate(b.date).getTime() ||
-      a.startTime.localeCompare(b.startTime),
+      calendarDayKey(a.date).localeCompare(calendarDayKey(b.date)) ||
+      a.startTime.localeCompare(b.startTime) ||
+      areaKey(a.area).localeCompare(areaKey(b.area)),
   );
 }
 

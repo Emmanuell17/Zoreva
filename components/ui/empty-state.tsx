@@ -23,9 +23,9 @@ export function EmptyState({
         className,
       )}
     >
-      <p className="text-sm font-medium tracking-tight text-zinc-300">{title}</p>
+      <p className="text-base font-bold tracking-tight text-foreground">{title}</p>
       {description ? (
-        <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-zinc-500">
+        <p className="mt-1.5 max-w-sm text-sm leading-relaxed text-muted">
           {description}
         </p>
       ) : null}

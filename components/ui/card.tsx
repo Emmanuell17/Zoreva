@@ -33,7 +33,7 @@ export function CardTitle({
   return (
     <h3
       className={cn(
-        "text-sm font-medium tracking-tight text-foreground",
+        "text-base font-bold tracking-tight text-foreground",
         className,
       )}
       {...props}
@@ -46,7 +46,7 @@ export function CardDescription({
   ...props
 }: React.HTMLAttributes<HTMLParagraphElement>) {
   return (
-    <p className={cn("text-xs leading-relaxed text-zinc-500", className)} {...props} />
+    <p className={cn("text-sm leading-relaxed text-muted", className)} {...props} />
   );
 }
 

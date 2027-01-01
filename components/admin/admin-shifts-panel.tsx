@@ -1,33 +1,27 @@
 "use client";
 
-import { useMemo, useRef, useState, useSyncExternalStore } from "react";
+import Link from "next/link";
+import { useRef, useState } from "react";
 import { CreateShiftForm } from "@/components/admin/create-shift-form";
+import { InviteTeam } from "@/components/admin/invite-team";
+import { ShiftDetails } from "@/components/admin/shift-details";
+import { ScheduleSaveBanner } from "@/components/schedule/schedule-save-banner";
+import { PersonChip } from "@/components/shifts/person-chip";
 import { Button } from "@/components/ui/button";
-import { CopyButton } from "@/components/ui/copy-button";
-import { EmptyState } from "@/components/ui/empty-state";
 import { LoadingState } from "@/components/ui/loading-state";
 import { Modal } from "@/components/ui/modal";
+import { Notice } from "@/components/ui/notice";
+import { useBusinessTimeZone } from "@/hooks/use-business-timezone";
 import { useCompany } from "@/hooks/use-company";
 import { useInitialLoading } from "@/hooks/use-initial-loading";
 import { useSchedule } from "@/hooks/use-schedule";
-import { formatJoinCode, joinPathForCode } from "@/lib/company/join-code";
-import { getEmployeeName } from "@/lib/services";
-import {
-  assignEmployee,
-  copyPreviousWeek,
-  createShifts,
-  publishWeek,
-  removeShift,
-  unassignEmployee,
-  updateShift,
-  type CreateShiftInput,
-} from "@/lib/services/schedule";
-import { calendarDayKey, isPastShift } from "@/lib/shift-utils";
+import { isJoinedMember } from "@/lib/company/membership";
+import { formatDay } from "@/lib/format-day";
 import {
   coverageForShift,
   coverageForShifts,
-  formatShiftDay,
   formatWeekRange,
+  hasConfirmed,
   nextWeekKey,
   peopleOnShift,
   previousWeekKey,
@@ -35,547 +29,433 @@ import {
   weekDayKeys,
   weekStartKey,
 } from "@/lib/rota/week";
-import { formatTimeRange } from "@/lib/utils";
-import type { Shift } from "@/types";
+import { getEmployeeName } from "@/lib/services";
+import {
+  copyPreviousWeek,
+  createShifts,
+  publishWeek,
+  removeShift,
+  updateShift,
+} from "@/lib/services/schedule";
+import { areaKey, uniqueAreas } from "@/lib/shifts/areas";
+import { shiftTone, toneBlock } from "@/lib/shift-tone";
+import { calendarDayKey, isPastShift, sortShifts } from "@/lib/shift-utils";
+import { cn, formatTimeRange } from "@/lib/utils";
+import type { Shift, ShiftSignup } from "@/types";
 
-type ConfirmAction =
-  | { kind: "remove"; shift: Shift }
-  | { kind: "copy" }
+type Dialog =
+  | { kind: "create"; date: string }
+  | { kind: "details" | "edit" | "remove"; shiftId: string }
   | { kind: "publish" };
 
-function dayColumnLabel(day: string): string {
-  const [year, month, date] = day.split("-").map(Number);
-  return new Date(year || 1970, (month || 1) - 1, date || 1).toLocaleDateString("en-US", {
-    weekday: "short",
-    day: "numeric",
-  });
-}
+type Message = { text: string; tone: "success" | "error" };
 
-function weekStatusLine(shiftCount: number, open: number, draftCount: number): string {
-  const shifts = `${shiftCount} ${shiftCount === 1 ? "shift" : "shifts"}`;
-  const openText = open === 0 ? "all covered" : `${open} open`;
-  if (draftCount === 0) return `${shifts} · ${openText}`;
-  const drafts = `${draftCount} ${draftCount === 1 ? "draft" : "drafts"}`;
-  return `${shifts} · ${openText} · ${drafts}`;
+function plural(count: number, one: string, many = `${one}s`): string {
+  return `${count} ${count === 1 ? one : many}`;
 }
 
 export function AdminShiftsPanel() {
   const loading = useInitialLoading();
   const company = useCompany();
+  const timeZone = useBusinessTimeZone();
   const { shifts, signups } = useSchedule();
   const [weekStart, setWeekStart] = useState(() => weekStartKey(new Date()));
-  const [createOpen, setCreateOpen] = useState(false);
-  const [createDate, setCreateDate] = useState<string | undefined>();
-  const [editingShift, setEditingShift] = useState<Shift | null>(null);
-  const [assigning, setAssigning] = useState<Shift | null>(null);
-  const [confirming, setConfirming] = useState<ConfirmAction | null>(null);
-  const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
-  const confirmLock = useRef(false);
-  const assignLock = useRef(false);
-  const [assignError, setAssignError] = useState<string | null>(null);
-  const [assignWarning, setAssignWarning] = useState<{
-    employeeId: string;
-    name: string;
-    reasons: string[];
-  } | null>(null);
+  const [dialog, setDialog] = useState<Dialog | null>(null);
+  const [areaFilter, setAreaFilter] = useState("");
+  const [message, setMessage] = useState<Message | null>(null);
+  const [working, setWorking] = useState(false);
+  const lock = useRef(false);
 
+  const now = new Date();
+  const today = calendarDayKey(now);
+  const thisWeek = weekStartKey(now);
+  const isPastWeek = weekStart < thisWeek;
   const days = weekDayKeys(weekStart);
-  const weekShifts = useMemo(
-    () =>
-      shiftsInWeek(shifts, weekStart).sort(
-        (a, b) =>
-          calendarDayKey(a.date).localeCompare(calendarDayKey(b.date)) ||
-          a.startTime.localeCompare(b.startTime),
-      ),
-    [shifts, weekStart],
-  );
-  const coverage = coverageForShifts(weekShifts, signups);
-  const draftCount = weekShifts.filter((shift) => shift.status === "draft").length;
-  const joinCode = company?.joinCode ? formatJoinCode(company.joinCode) : "";
-  const origin = useSyncExternalStore(
-    () => () => {},
-    () => window.location.origin,
-    () => "",
-  );
-  const inviteLink = joinCode && origin ? `${origin}${joinPathForCode(joinCode)}` : "";
-  const staff = (company?.employees ?? []).filter((employee) => employee.role !== "ADMIN");
-  const thisWeek = weekStartKey(new Date());
+  const weekShifts = sortShifts(shiftsInWeek(shifts, weekStart));
+  const areas = uniqueAreas(weekShifts.map((shift) => shift.area)).sort((a, b) => a.localeCompare(b));
+  // Another week may not use the chosen area, and then everything is shown.
+  const activeArea = areas.find((area) => areaKey(area) === areaFilter);
+  const shownShifts = activeArea
+    ? weekShifts.filter((shift) => areaKey(shift.area) === areaFilter)
+    : weekShifts;
+  const coverage = coverageForShifts(shownShifts, signups);
+  const drafts = weekShifts.filter((shift) => shift.status === "draft");
+  const waiting = shownShifts
+    .filter((shift) => shift.status !== "draft")
+    .flatMap((shift) =>
+      peopleOnShift(shift, signups).filter((id) => !hasConfirmed(shift, id, signups)),
+    ).length;
+  const hasLastWeek = shiftsInWeek(shifts, previousWeekKey(weekStart)).length > 0;
+  const employees = company?.employees ?? [];
+  const hasTeam = employees.some((employee) => isJoinedMember(employee, company?.id ?? ""));
+  const activeShift =
+    dialog && "shiftId" in dialog ? shifts.find((shift) => shift.id === dialog.shiftId) : undefined;
 
-  function openCreate(date?: string) {
-    setEditingShift(null);
-    setAssigning(null);
-    setCreateDate(date);
-    setCreateOpen(true);
+  const activeCount = activeShift ? peopleOnShift(activeShift, signups).length : 0;
+
+  function showWeek(start: string) {
+    setWeekStart(start);
+    setMessage(null);
   }
 
-  async function runConfirm() {
-    if (!confirming || confirmLock.current) return;
-    confirmLock.current = true;
-    const action = confirming;
+  function openCreate(day?: string) {
+    setMessage(null);
+    setDialog({ kind: "create", date: day ?? (weekStart > today ? weekStart : today) });
+  }
+
+  async function run(work: () => Promise<Message>) {
+    if (lock.current) return;
+    lock.current = true;
+    setWorking(true);
+    setMessage(null);
     try {
-      if (action.kind === "remove") {
-        const result = await removeShift(action.shift.id);
-        setNotice(
-          result.ok
-            ? { text: "Shift removed.", error: false }
-            : { text: result.reason, error: true },
-        );
-      }
-      if (action.kind === "copy") {
-        const result = await copyPreviousWeek(weekStart);
-        setNotice(
-          result.ok
-            ? {
-                text: `Copied ${result.created} ${result.created === 1 ? "shift" : "shifts"} as a draft.`,
-                error: false,
-              }
-            : { text: result.reason, error: true },
-        );
-      }
-      if (action.kind === "publish") {
-        const result = await publishWeek(weekStart);
-        setNotice(
-          result.ok
-            ? {
-                text: `Published ${result.published} ${result.published === 1 ? "shift" : "shifts"}. Your team can see them now.`,
-                error: false,
-              }
-            : { text: result.reason, error: true },
-        );
-      }
-      setConfirming(null);
+      setMessage(await work());
+    } catch {
+      setMessage({ text: "Could not save this. Check your connection and try again.", tone: "error" });
     } finally {
-      confirmLock.current = false;
+      lock.current = false;
+      setWorking(false);
+      setDialog(null);
     }
   }
 
-  const statusLine =
-    weekShifts.length > 0
-      ? weekStatusLine(weekShifts.length, coverage.open, draftCount)
-      : "";
+  const copyWeek = () =>
+    run(async () => {
+      const result = await copyPreviousWeek(weekStart);
+      return result.ok
+        ? { text: `Copied ${plural(result.created, "shift")} as a draft, without the people.`, tone: "success" }
+        : { text: result.reason, tone: "error" };
+    });
+
+  const publish = () =>
+    run(async () => {
+      const result = await publishWeek(weekStart);
+      return result.ok
+        ? { text: `Published ${plural(result.published, "shift")}. Your team can see them now.`, tone: "success" }
+        : { text: result.reason, tone: "error" };
+    });
+
+  const remove = (shiftId: string) =>
+    run(async () => {
+      const result = await removeShift(shiftId);
+      return result.ok
+        ? { text: "Shift removed.", tone: "success" }
+        : { text: result.reason, tone: "error" };
+    });
 
   return (
     <div>
-      <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div className="min-w-0">
-          <h2 className="text-xl font-medium tracking-tight text-foreground">
-            {company?.companyName ?? "Shifts"}
-          </h2>
-          <p className="mt-1 text-sm text-zinc-400">
-            Plan the week, then publish it for your team.
-          </p>
-          {joinCode ? (
-            <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-zinc-500">
-              Team code{" "}
-              <span className="font-mono tracking-[0.14em] text-foreground">{joinCode}</span>
-              <CopyButton text={joinCode} label="Copy" variant="ghost" />
-              {inviteLink ? (
-                <CopyButton
-                  text={inviteLink}
-                  label="Invite link"
-                  copiedLabel="Link copied"
-                  variant="ghost"
-                />
-              ) : null}
-            </p>
-          ) : null}
-        </div>
-        <Button size="sm" className="w-full sm:w-auto" onClick={() => openCreate(weekStart)}>
-          Add shift
-        </Button>
-      </div>
-
-      <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            size="sm"
-            variant="secondary"
-            aria-label="Previous week"
-            onClick={() => setWeekStart(previousWeekKey(weekStart))}
-          >
-            Prev
-          </Button>
-          <p className="min-w-24 text-center text-sm font-medium text-foreground">
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
+        <div className="flex items-center gap-1">
+          <WeekArrow label="Previous week" onClick={() => showWeek(previousWeekKey(weekStart))}>
+            ‹
+          </WeekArrow>
+          <h2 className="min-w-36 text-center text-2xl font-extrabold tracking-tight">
             {formatWeekRange(weekStart)}
-          </p>
-          <Button
-            size="sm"
-            variant="secondary"
-            aria-label="Next week"
-            onClick={() => setWeekStart(nextWeekKey(weekStart))}
-          >
-            Next
-          </Button>
+          </h2>
+          <WeekArrow label="Next week" onClick={() => showWeek(nextWeekKey(weekStart))}>
+            ›
+          </WeekArrow>
           {weekStart !== thisWeek ? (
-            <Button size="sm" variant="ghost" onClick={() => setWeekStart(thisWeek)}>
+            <Button size="sm" variant="ghost" onClick={() => showWeek(thisWeek)}>
               This week
             </Button>
           ) : null}
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {statusLine ? <p className="text-sm text-zinc-500">{statusLine}</p> : null}
-          <Button size="sm" variant="ghost" onClick={() => setConfirming({ kind: "copy" })}>
-            Copy last week
-          </Button>
-          {draftCount > 0 ? (
-            <Button size="sm" onClick={() => setConfirming({ kind: "publish" })}>
-              Publish
+        {isPastWeek || weekShifts.length === 0 ? null : (
+          <div className="flex flex-wrap gap-2 max-sm:w-full max-sm:[&>button]:flex-1">
+            <Button variant={drafts.length > 0 ? "secondary" : "primary"} onClick={() => openCreate()}>
+              Add shifts
             </Button>
-          ) : null}
-        </div>
+            {drafts.length > 0 ? (
+              <Button onClick={() => setDialog({ kind: "publish" })}>
+                Publish {plural(drafts.length, "draft")}
+              </Button>
+            ) : null}
+          </div>
+        )}
       </div>
 
-      {notice ? (
-        <p
-          role={notice.error ? "alert" : "status"}
-          className={
-            notice.error
-              ? "mb-4 rounded-md border border-red-900/80 bg-red-950/40 px-3 py-2 text-sm text-red-200"
-              : "mb-4 rounded-md border border-border bg-surface px-3 py-2 text-sm text-zinc-300"
-          }
-        >
-          {notice.text}
-        </p>
-      ) : null}
+      <ScheduleSaveBanner />
+      {message ? <Notice tone={message.tone}>{message.text}</Notice> : null}
 
       {loading ? (
-        <LoadingState variant="cards" rows={3} label="Loading the rota" />
+        <LoadingState variant="cards" rows={3} label="Loading the week" />
       ) : (
         <>
+          {hasTeam ? null : <InviteTeam />}
+
           {weekShifts.length === 0 ? (
-            <div className="rounded-md border border-border bg-surface">
-              <EmptyState
-                title="Nothing on this week yet"
-                description="Add a shift, or copy last week. Copies stay a draft until you publish them."
-              />
-            </div>
+            <section className="rounded-lg border border-border bg-surface px-5 py-12 text-center">
+              <h3 className="text-xl font-extrabold tracking-tight">
+                {isPastWeek ? "No shifts were planned this week" : "Nothing planned yet"}
+              </h3>
+              {isPastWeek ? null : (
+                <>
+                  <p className="mx-auto mt-1 max-w-md text-muted">
+                    Shifts start as a draft. Your team sees them once you publish the week.
+                  </p>
+                  <div className="mt-5 flex flex-wrap justify-center gap-2">
+                    <Button onClick={() => openCreate()}>Add shifts</Button>
+                    {hasLastWeek ? (
+                      <Button variant="secondary" loading={working} onClick={() => void copyWeek()}>
+                        Copy last week
+                      </Button>
+                    ) : null}
+                  </div>
+                </>
+              )}
+            </section>
           ) : (
             <>
-              <div className="mb-3 flex gap-2 overflow-x-auto md:hidden">
-                {days.map((day) => (
-                  <a
-                    key={day}
-                    href={`#rota-${day}`}
-                    className="shrink-0 rounded-full border border-border px-3 py-1 text-xs text-zinc-300"
-                  >
-                    {dayColumnLabel(day)}
-                  </a>
-                ))}
+              {areas.length > 1 ? (
+                <div role="group" aria-label="Show an area" className="mb-4 flex flex-wrap gap-1.5">
+                  {["", ...areas].map((area) => {
+                    const selected = areaKey(area) === areaKey(activeArea);
+                    return (
+                      <button
+                        key={area}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => setAreaFilter(areaKey(area))}
+                        className={cn(
+                          "min-h-10 rounded-md border px-3 text-sm font-medium transition-colors",
+                          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-night",
+                          selected
+                            ? "border-foreground bg-foreground text-white"
+                            : "border-border bg-surface text-soft hover:border-muted",
+                        )}
+                      >
+                        {area || "All areas"}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-x-6 gap-y-1 text-sm">
+                <p className="font-semibold">
+                  {coverage.filled} of {coverage.headcount} spots filled
+                  {waiting > 0 ? (
+                    <span className="font-normal text-muted">, {waiting} not confirmed yet</span>
+                  ) : null}
+                </p>
+                <p className="text-muted">Striped names have not confirmed yet.</p>
               </div>
 
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-7">
+              <div className="grid gap-4 lg:grid-cols-7 lg:gap-2">
                 {days.map((day) => {
-                  const items = weekShifts.filter((shift) => calendarDayKey(shift.date) === day);
+                  const items = shownShifts.filter((shift) => calendarDayKey(shift.date) === day);
+                  const canAdd = day >= today;
                   return (
-                    <section
-                      key={day}
-                      id={`rota-${day}`}
-                      className="rounded-md border border-border bg-surface p-3"
-                    >
-                      <div className="mb-2 flex items-center justify-between gap-2">
-                        <h3 className="text-xs font-medium text-zinc-300">{dayColumnLabel(day)}</h3>
-                        <button
-                          type="button"
-                          className="text-xs text-zinc-500 hover:text-foreground"
-                          onClick={() => openCreate(day)}
-                        >
-                          Add
-                        </button>
+                    <section key={day} aria-label={formatDay(day, { weekday: "long", day: "numeric", month: "long" })}>
+                      <div
+                        className={cn(
+                          "mb-1.5 flex min-h-9 items-center justify-between gap-1 border-b-2 pl-1",
+                          day === today ? "border-foreground" : "border-border",
+                        )}
+                      >
+                        <h3 className={cn("text-sm", day === today ? "font-extrabold" : "font-semibold text-soft")}>
+                          {formatDay(day, { weekday: "short", day: "numeric" })}
+                        </h3>
+                        {canAdd ? (
+                          <button
+                            type="button"
+                            aria-label={`Add a shift on ${formatDay(day, { weekday: "long" })}`}
+                            onClick={() => openCreate(day)}
+                            className="flex h-9 w-9 items-center justify-center rounded-md text-xl leading-none text-muted hover:bg-raised hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-night"
+                          >
+                            +
+                          </button>
+                        ) : null}
                       </div>
                       {items.length === 0 ? (
-                        <p className="text-xs text-zinc-600">No shifts</p>
+                        <p className="px-1 py-1 text-sm text-muted">No shifts</p>
                       ) : (
-                        <div className="grid gap-2">
-                          {items.map((shift) => {
-                            const shiftCoverage = coverageForShift(shift, signups);
-                            const names = peopleOnShift(shift, signups).map((id) =>
-                              getEmployeeName(id),
-                            );
-                            const finished = isPastShift(shift);
-                            const detail = [
-                              shift.status === "draft" ? "Draft" : null,
-                              `${shiftCoverage.filled} of ${shiftCoverage.headcount}`,
-                              names.length === 0 ? "Nobody yet" : names.join(", "),
-                            ]
-                              .filter(Boolean)
-                              .join(" · ");
-                            return (
-                              <article
-                                key={shift.id}
-                                className="rounded-md border border-border px-2.5 py-2"
-                              >
-                                <p className="text-sm font-medium text-foreground">
-                                  {formatTimeRange(shift.startTime, shift.endTime)}
-                                </p>
-                                {shift.label ? (
-                                  <p className="text-xs text-zinc-400">{shift.label}</p>
-                                ) : null}
-                                {shift.positions?.length ? (
-                                  <p className="mt-1 text-xs text-zinc-500">
-                                    {shift.positions.join(", ")}
-                                  </p>
-                                ) : null}
-                                <p className="mt-1.5 text-xs text-zinc-400">{detail}</p>
-                                {finished ? null : (
-                                  <div className="mt-2 flex flex-wrap gap-x-2.5 gap-y-1 text-xs">
-                                    <button
-                                      type="button"
-                                      className="text-zinc-400 hover:text-foreground"
-                                      onClick={() => {
-                                        setCreateOpen(false);
-                                        setAssigning(null);
-                                        setEditingShift(shift);
-                                      }}
-                                    >
-                                      Edit
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className="text-zinc-400 hover:text-foreground"
-                                      onClick={() => {
-                                        setAssignError(null);
-                                        setAssigning(shift);
-                                      }}
-                                    >
-                                      Assign
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className="text-zinc-500 hover:text-foreground"
-                                      onClick={() => setConfirming({ kind: "remove", shift })}
-                                    >
-                                      Cancel
-                                    </button>
-                                  </div>
-                                )}
-                              </article>
-                            );
-                          })}
+                        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-1">
+                          {items.map((shift) => (
+                            <ShiftBlock
+                              key={shift.id}
+                              shift={shift}
+                              signups={signups}
+                              finished={isPastShift(shift, now, timeZone)}
+                              onOpen={() => {
+                                setMessage(null);
+                                setDialog({ kind: "details", shiftId: shift.id });
+                              }}
+                            />
+                          ))}
                         </div>
                       )}
                     </section>
                   );
                 })}
               </div>
+
+              <div className="mt-6 flex flex-wrap gap-2">
+                {hasLastWeek && !isPastWeek ? (
+                  <Button size="sm" variant="ghost" loading={working} onClick={() => void copyWeek()}>
+                    Copy last week into this one
+                  </Button>
+                ) : null}
+                <Link
+                  href="/admin/history"
+                  className="inline-flex h-9 items-center rounded-md px-3 text-sm font-semibold text-muted hover:bg-raised hover:text-foreground"
+                >
+                  Finished shifts
+                </Link>
+              </div>
             </>
           )}
         </>
       )}
 
-      <CreateShiftForm
-        key={editingShift?.id ?? (createOpen ? `create-${createDate ?? "week"}` : "closed")}
-        open={createOpen || Boolean(editingShift)}
-        shift={editingShift}
-        initialDate={createDate}
-        onClose={() => {
-          setCreateOpen(false);
-          setEditingShift(null);
-        }}
-        onCreate={async (inputs: CreateShiftInput[]) => {
-          const created = await createShifts(inputs);
-          if (!created.ok) {
-            setNotice({ text: created.reason, error: true });
-            return created;
-          }
-          if (created.created.length === 0) {
-            return { ok: false, reason: "Those shifts are already on the rota." };
-          }
-          setNotice({
-            text: `Saved ${created.created.length} draft ${created.created.length === 1 ? "shift" : "shifts"}. Publish the week when you are ready.`,
-            error: false,
-          });
-          return { ok: true };
-        }}
-        onUpdate={async (shiftId, input) => {
-          const result = await updateShift(shiftId, input);
-          if (!result.ok) setNotice({ text: result.reason, error: true });
-          return result;
-        }}
-      />
+      {dialog?.kind === "create" || (dialog?.kind === "edit" && activeShift) ? (
+        <CreateShiftForm
+          key={dialog.kind === "create" ? dialog.date : activeShift?.id}
+          shift={dialog.kind === "edit" ? activeShift : null}
+          initialDate={dialog.kind === "create" ? dialog.date : today}
+          onClose={() => setDialog(null)}
+          onCreate={async (inputs) => {
+            const result = await createShifts(inputs);
+            if (!result.ok) return result;
+            if (result.created.length === 0) {
+              return { ok: false, reason: "Those shifts are already in this week." };
+            }
+            setMessage({
+              text: `Added ${plural(result.created.length, "draft")}. Publish when the week is ready.`,
+              tone: "success",
+            });
+            return { ok: true };
+          }}
+          onUpdate={updateShift}
+        />
+      ) : null}
+
+      {dialog?.kind === "details" && activeShift ? (
+        <ShiftDetails
+          shift={activeShift}
+          signups={signups}
+          employees={employees}
+          companyId={company?.id ?? ""}
+          finished={isPastShift(activeShift, now, timeZone)}
+          onClose={() => setDialog(null)}
+          onEdit={() => setDialog({ kind: "edit", shiftId: activeShift.id })}
+          onRemove={() => setDialog({ kind: "remove", shiftId: activeShift.id })}
+        />
+      ) : null}
 
       <Modal
-        open={Boolean(assigning)}
+        open={dialog?.kind === "publish" || (dialog?.kind === "remove" && Boolean(activeShift))}
         onClose={() => {
-          if (assignLock.current) return;
-          setAssigning(null);
+          if (!lock.current) setDialog(null);
         }}
-        title="Assign people"
+        title={dialog?.kind === "publish" ? "Publish this week?" : "Remove this shift?"}
         description={
-          assigning
-            ? `${formatShiftDay(assigning.date)} · ${formatTimeRange(assigning.startTime, assigning.endTime)}`
-            : undefined
-        }
-      >
-        {assigning ? (
-          <div className="grid gap-2">
-            {staff.length === 0 ? (
-              <p className="text-sm text-zinc-400">Add your team before assigning shifts.</p>
-            ) : (
-              staff.map((employee) => {
-                const assigned = (assigning.assigneeIds ?? []).includes(employee.id);
-                return (
-                  <div key={employee.id} className="flex items-center justify-between gap-3">
-                    <span className="text-sm text-foreground">{employee.name}</span>
-                    <Button
-                      size="sm"
-                      variant={assigned ? "secondary" : "primary"}
-                      onClick={() => {
-                        void (async () => {
-                          if (assignLock.current) return;
-                          assignLock.current = true;
-                          try {
-                            if (assigned) {
-                              const removed = await unassignEmployee(assigning.id, employee.id);
-                              if (!removed.ok) {
-                                setAssignError(removed.reason);
-                                return;
-                              }
-                              setAssignError(null);
-                              setAssignWarning(null);
-                              setAssigning((current) =>
-                                current
-                                  ? {
-                                      ...current,
-                                      assigneeIds: (current.assigneeIds ?? []).filter(
-                                        (id) => id !== employee.id,
-                                      ),
-                                    }
-                                  : current,
-                              );
-                              return;
-                            }
-                            const result = await assignEmployee(assigning.id, employee.id);
-                            if (!result.ok) {
-                              if (result.level === "warn") {
-                                setAssignError(null);
-                                setAssignWarning({
-                                  employeeId: employee.id,
-                                  name: employee.name,
-                                  reasons: result.warnings,
-                                });
-                                return;
-                              }
-                              setAssignWarning(null);
-                              setAssignError(result.reason);
-                              return;
-                            }
-                            setAssignError(null);
-                            setAssignWarning(null);
-                            setAssigning((current) =>
-                              current
-                                ? {
-                                    ...current,
-                                    assigneeIds: [...(current.assigneeIds ?? []), employee.id],
-                                  }
-                                : current,
-                            );
-                          } finally {
-                            assignLock.current = false;
-                          }
-                        })();
-                      }}
-                    >
-                      {assigned ? "Remove" : "Assign"}
-                    </Button>
-                  </div>
-                );
-              })
-            )}
-            {assignWarning ? (
-              <div role="alert" className="rounded-md border border-amber-900/80 bg-amber-950/40 p-3">
-                <p className="text-sm text-amber-100">
-                  {assignWarning.name} was not assigned. Confirm only if you still want to override this:
-                </p>
-                <ul className="mt-2 list-disc pl-4 text-sm text-amber-100">
-                  {assignWarning.reasons.map((reason) => (
-                    <li key={reason}>{reason}</li>
-                  ))}
-                </ul>
-                <div className="mt-3 flex gap-2">
-                  <Button
-                    size="sm"
-                    onClick={() => {
-                      if (!assigning || assignLock.current) return;
-                      void (async () => {
-                      assignLock.current = true;
-                      try {
-                      const result = await assignEmployee(assigning.id, assignWarning.employeeId, {
-                        acknowledgeWarnings: true,
-                      });
-                      if (!result.ok) {
-                        setAssignError(result.reason);
-                        setAssignWarning(null);
-                        return;
-                      }
-                      const employeeId = assignWarning.employeeId;
-                      setAssignWarning(null);
-                      setAssignError(null);
-                      setAssigning((current) =>
-                        current
-                          ? { ...current, assigneeIds: [...(current.assigneeIds ?? []), employeeId] }
-                          : current,
-                      );
-                      } finally {
-                        assignLock.current = false;
-                      }
-                      })();
-                    }}
-                  >
-                    Assign anyway
-                  </Button>
-                  <Button size="sm" variant="ghost" onClick={() => setAssignWarning(null)}>
-                    Don&apos;t assign
-                  </Button>
-                </div>
-              </div>
-            ) : null}
-            {assignError ? (
-              <p role="alert" className="text-sm text-red-300">
-                {assignError}
-              </p>
-            ) : null}
-          </div>
-        ) : null}
-      </Modal>
-
-      <Modal
-        open={Boolean(confirming)}
-        onClose={() => {
-          if (confirmLock.current) return;
-          setConfirming(null);
-        }}
-        title={
-          confirming?.kind === "publish"
-            ? "Publish this week?"
-            : confirming?.kind === "copy"
-              ? "Copy last week?"
-              : "Cancel this shift?"
-        }
-        description={
-          confirming?.kind === "publish"
-            ? "Your team will see these shifts and can choose open spots."
-            : confirming?.kind === "copy"
-              ? "New shifts are saved as a draft. People and hours are not copied."
-              : "This takes the shift off the week. If someone has already chosen it, it stays."
+          dialog?.kind === "publish"
+            ? "Your team will see these shifts and can take the open spots."
+            : activeCount > 0
+              ? `${plural(activeCount, "person is", "people are")} on this shift. They will be taken off, so let them know.`
+              : "Nobody is on this shift yet."
         }
       >
         <div className="flex justify-end gap-2">
-          <Button size="sm" variant="ghost" onClick={() => setConfirming(null)}>
-            {confirming?.kind === "remove" ? "Keep it" : "Go back"}
+          <Button variant="ghost" disabled={working} onClick={() => setDialog(null)}>
+            {dialog?.kind === "publish" ? "Not yet" : "Keep it"}
           </Button>
-          <Button
-            size="sm"
-            variant={confirming?.kind === "remove" ? "danger" : "primary"}
-            onClick={runConfirm}
-          >
-            {confirming?.kind === "publish"
-              ? "Publish"
-              : confirming?.kind === "copy"
-                ? "Copy week"
-                : "Cancel shift"}
-          </Button>
+          {dialog?.kind === "publish" ? (
+            <Button loading={working} onClick={() => void publish()}>
+              Publish
+            </Button>
+          ) : (
+            <Button
+              variant="danger"
+              loading={working}
+              onClick={() => {
+                if (activeShift) void remove(activeShift.id);
+              }}
+            >
+              Remove shift
+            </Button>
+          )}
         </div>
       </Modal>
     </div>
+  );
+}
+
+function WeekArrow({
+  label,
+  onClick,
+  children,
+}: {
+  label: string;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      onClick={onClick}
+      className="flex h-11 w-11 items-center justify-center rounded-md text-3xl leading-none text-soft hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-night"
+    >
+      {children}
+    </button>
+  );
+}
+
+function ShiftBlock({
+  shift,
+  signups,
+  finished,
+  onOpen,
+}: {
+  shift: Shift;
+  signups: ShiftSignup[];
+  finished: boolean;
+  onOpen: () => void;
+}) {
+  const tone = shiftTone(shift.startTime);
+  const { open } = coverageForShift(shift, signups);
+  const isDraft = shift.status === "draft";
+
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      className={cn(
+        "flex w-full flex-col overflow-hidden rounded-md border bg-surface text-left transition-colors hover:border-foreground",
+        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-night",
+        isDraft ? "border-dashed border-muted" : "border-border",
+        finished && "opacity-65",
+      )}
+    >
+      <span className={cn("block w-full px-2 py-1.5 text-sm font-bold", toneBlock[tone])}>
+        {formatTimeRange(shift.startTime, shift.endTime)}
+      </span>
+      <span className="grid w-full gap-1 p-1.5">
+        {shift.area ? (
+          <span className="truncate px-0.5 text-sm font-semibold">{shift.area}</span>
+        ) : null}
+        {isDraft || shift.label ? (
+          <span className="truncate px-0.5 text-xs text-muted">
+            {[isDraft ? "Draft" : null, shift.label].filter(Boolean).join(" · ")}
+          </span>
+        ) : null}
+        {peopleOnShift(shift, signups).map((employeeId) => (
+          <PersonChip
+              key={employeeId}
+              name={getEmployeeName(employeeId)}
+              tone={tone}
+              confirmed={hasConfirmed(shift, employeeId, signups)}
+            />
+        ))}
+        {open > 0 ? (
+          <span className="rounded border border-dashed border-muted/60 px-1.5 py-0.5 text-xs text-muted">
+            {open} open
+          </span>
+        ) : null}
+      </span>
+    </button>
   );
 }

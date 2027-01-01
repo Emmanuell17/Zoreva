@@ -21,7 +21,7 @@ export async function GET(request: Request) {
         configured: false,
         reachable: false,
         error:
-          "Set GEMINI_API_KEY in the server environment. The key stays on the server.",
+          "The Advisor is not available right now. Your shifts and hours are not affected.",
       },
       { status: 503 },
     );

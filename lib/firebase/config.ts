@@ -2,6 +2,7 @@ import { initializeApp, getApps, getApp, type FirebaseApp } from "firebase/app";
 import {
   browserLocalPersistence,
   browserPopupRedirectResolver,
+  connectAuthEmulator,
   getAuth,
   indexedDBLocalPersistence,
   initializeAuth,
@@ -55,6 +56,17 @@ function getFirebaseConfig() {
   };
 }
 
+/**
+ * Local testing only. The project id must start with `demo-`, which Firebase
+ * reserves for emulators, so this can never point at real data.
+ */
+export function usesFirebaseEmulators(): boolean {
+  return (
+    process.env.NEXT_PUBLIC_FIREBASE_EMULATORS === "1" &&
+    (process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID ?? "").startsWith("demo-")
+  );
+}
+
 export function isFirebaseConfigured(): boolean {
   const config = getFirebaseConfig();
   return Boolean(
@@ -95,6 +107,9 @@ export function getFirebaseAuth(): Auth {
       });
     } catch {
       authInstance = getAuth(app);
+    }
+    if (usesFirebaseEmulators()) {
+      connectAuthEmulator(authInstance, "http://127.0.0.1:9099", { disableWarnings: true });
     }
   }
 

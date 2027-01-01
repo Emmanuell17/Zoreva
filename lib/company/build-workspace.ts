@@ -1,16 +1,7 @@
 import { uniqueJoinCode } from "@/lib/company/persistence";
 import { JOIN_CODE_TTL_MS } from "@/lib/security/policy";
 import { detectedTimeZone } from "@/lib/time/zoned";
-import type { Company, CompanySetupInput, User } from "@/types";
-
-function slugify(value: string): string {
-  const slug = value
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-|-$/g, "")
-    .slice(0, 24);
-  return slug || "company";
-}
+import type { Company, CompanySetupInput } from "@/types";
 
 function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
@@ -22,7 +13,6 @@ export function buildCompanyWorkspace(
 ): Company {
   const now = new Date().toISOString();
   const id = `co_${Date.now()}`;
-  const slug = slugify(input.companyName);
   const joinCode = uniqueJoinCode();
 
   const shiftTemplates = input.shiftTemplates.map((template, index) => ({
@@ -31,16 +21,8 @@ export function buildCompanyWorkspace(
     startTime: template.startTime,
     endTime: template.endTime,
     slots: template.slots,
+    area: template.area?.trim() || null,
     positions: template.positions.map((position) => position.trim()).filter(Boolean),
-  }));
-
-  const employees: User[] = Array.from({ length: input.employeeCount }, (_, index) => ({
-    id: `${id}_emp_${index + 1}`,
-    name: `Employee ${index + 1}`,
-    email: `employee${index + 1}@${slug}.team`,
-    role: "EMPLOYEE",
-    companyId: id,
-    createdAt: now,
   }));
 
   return clone({
@@ -53,11 +35,13 @@ export function buildCompanyWorkspace(
     email: input.email.trim(),
     employeeCount: input.employeeCount,
     shiftTemplates,
-    employees,
+    // People appear here when they join with the team code.
+    employees: [],
     shifts: [],
     signups: [],
     hours: [],
     setupCompletedAt: now,
     timezone: detectedTimeZone(),
+    venueType: input.venueType,
   });
 }

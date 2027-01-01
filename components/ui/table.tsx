@@ -23,7 +23,7 @@ export function Table({ className, ...props }: TableProps) {
 export function TableHeader({ className, ...props }: TableSectionProps) {
   return (
     <thead
-      className={cn("border-b border-border bg-zinc-950/60", className)}
+      className={cn("border-b border-border bg-surface", className)}
       {...props}
     />
   );
@@ -38,7 +38,7 @@ export function TableBody({ className, ...props }: TableSectionProps) {
 export function TableRow({ className, ...props }: TableRowProps) {
   return (
     <tr
-      className={cn("transition-colors hover:bg-zinc-900/40", className)}
+      className={cn("transition-colors hover:bg-raised", className)}
       {...props}
     />
   );
@@ -48,7 +48,7 @@ export function TableHead({ className, ...props }: TableHeadProps) {
   return (
     <th
       className={cn(
-        "px-4 py-3 text-xs font-medium tracking-wide text-zinc-500",
+        "px-4 py-3 text-sm font-medium text-muted",
         className,
       )}
       {...props}
@@ -59,7 +59,7 @@ export function TableHead({ className, ...props }: TableHeadProps) {
 export function TableCell({ className, ...props }: TableCellProps) {
   return (
     <td
-      className={cn("px-4 py-3 text-sm text-zinc-400", className)}
+      className={cn("px-4 py-3 text-sm text-muted", className)}
       {...props}
     />
   );

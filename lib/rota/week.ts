@@ -1,4 +1,6 @@
-import { calendarDayKey } from "@/lib/shift-utils";
+import { calendarDayKey, sortShifts } from "@/lib/shift-utils";
+import { areaKey } from "@/lib/shifts/areas";
+import { formatDay } from "@/lib/format-day";
 import { shiftsOverlap } from "@/lib/time/interval";
 import type { Shift, ShiftSignup } from "@/types";
 
@@ -51,21 +53,17 @@ export function nextWeekKey(weekStart: string): string {
 }
 
 export function formatShiftDay(value: string | Date): string {
-  return dateFromKey(calendarDayKey(value)).toLocaleDateString("en-US", {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-  });
+  return formatDay(value, { weekday: "short", month: "short", day: "numeric" });
 }
 
 export function formatWeekRange(weekStart: string): string {
   const start = dateFromKey(weekStartKey(weekStart));
   const end = dateFromKey(addDaysToKey(weekStartKey(weekStart), 6));
-  const startText = start.toLocaleDateString("en-US", { month: "short", day: "numeric" });
-  const endText = end.toLocaleDateString("en-US", {
+  const startText = formatDay(start, {
     month: start.getMonth() === end.getMonth() ? undefined : "short",
     day: "numeric",
   });
+  const endText = formatDay(end, { month: "short", day: "numeric" });
   return `${startText} – ${endText}`;
 }
 
@@ -103,6 +101,42 @@ export function peopleOnShift(
     ids.add(signup.employeeId);
   }
   return [...ids];
+}
+
+export function hasConfirmed(
+  shift: Pick<Shift, "id" | "confirmedAssigneeIds">,
+  employeeId: string,
+  signups: ShiftSignup[],
+): boolean {
+  const signup = signups.find(
+    (item) => item.shiftId === shift.id && item.employeeId === employeeId,
+  );
+  if (signup) return signup.status === "CONFIRMED";
+  return (shift.confirmedAssigneeIds ?? []).includes(employeeId);
+}
+
+export type EmployeeShift = {
+  shift: Shift;
+  /** Missing when the manager put the person on the shift. */
+  signup: ShiftSignup | null;
+  confirmed: boolean;
+};
+
+/** Published shifts a person chose themselves or was put on by their manager. */
+export function shiftsForEmployee(
+  employeeId: string,
+  shifts: Shift[],
+  signups: ShiftSignup[],
+): EmployeeShift[] {
+  return sortShifts(shifts.filter((shift) => isPublishedShift(shift))).flatMap((shift): EmployeeShift[] => {
+    const signup = signups.find(
+      (item) => item.shiftId === shift.id && item.employeeId === employeeId,
+    );
+    if (!signup && !(shift.assigneeIds ?? []).includes(employeeId)) return [];
+    return [
+      { shift, signup: signup ?? null, confirmed: hasConfirmed(shift, employeeId, signups) },
+    ];
+  });
 }
 
 export function coverageForShift(
@@ -190,7 +224,7 @@ export function duplicateWeek(input: {
   const existing = input.existing ?? [];
   const taken = new Set(
     shiftsInWeek(existing, targetWeek).map(
-      (shift) => `${calendarDayKey(shift.date)}|${shift.startTime}|${shift.endTime}`,
+      (shift) => `${calendarDayKey(shift.date)}|${shift.startTime}|${shift.endTime}|${areaKey(shift.area)}`,
     ),
   );
   const created: Shift[] = [];
@@ -199,7 +233,7 @@ export function duplicateWeek(input: {
   for (const shift of input.source) {
     if (weekStartKey(shift.date) !== sourceWeek) continue;
     const date = addDaysToKey(calendarDayKey(shift.date), 7);
-    const key = `${date}|${shift.startTime}|${shift.endTime}`;
+    const key = `${date}|${shift.startTime}|${shift.endTime}|${areaKey(shift.area)}`;
     if (taken.has(key)) {
       skipped += 1;
       continue;
@@ -212,6 +246,7 @@ export function duplicateWeek(input: {
       endTime: shift.endTime,
       slots: shift.slots,
       label: shift.label ?? null,
+      area: shift.area ?? null,
       note: shift.note ?? null,
       positions: shift.positions?.length ? [...shift.positions] : null,
       assigneeIds: [],

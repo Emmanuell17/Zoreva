@@ -10,18 +10,23 @@ import {
   deleteCompanyRemote,
   ensureOwnerMembershipRemote,
   isPermissionDenied,
+  finishRemovalRemote,
   joinCompanyRemote,
+  leaveCompanyRemote,
   loadCompanyIdForEmailRemote,
   loadCompanyIdForOwnerRemote,
   loadEmployeeCompanyRemote,
   loadManagerCompanyRemote,
   loadMembershipRemote,
   migrateManagerWorkspaceRemote,
+  removeEmployeeRemote,
   syncEmployeeActivityRemote,
   updatePublishedScheduleRemote,
+  updateRosterAreasRemote,
   updateRosterNameRemote,
   watchEmployeeWorkspace,
   watchManagerWorkspace,
+  watchMembership,
 } from "@/lib/company/cloud";
 import { attachAuthEmployee } from "@/lib/company/membership";
 import {
@@ -36,11 +41,13 @@ import {
   saveCompanyLocal,
   saveMembership,
   saveOwnerEmail,
+  uniqueJoinCode,
   withSecureJoinCode,
 } from "@/lib/company/persistence";
 import { normalizeJoinCode } from "@/lib/company/join-code";
+import { areaKey, MAX_PERSON_AREAS, uniqueAreas } from "@/lib/shifts/areas";
 import { canUseFirestore } from "@/lib/firebase/firestore";
-import { redactCompanyForMember } from "@/lib/security/policy";
+import { JOIN_CODE_TTL_MS, redactCompanyForMember } from "@/lib/security/policy";
 import {
   keepLocalSchedule,
   noteLocalEdit,
@@ -79,6 +86,8 @@ let currentEmployeeId = CURRENT_EMPLOYEE_ID;
 let applyingSchedule = false;
 let scheduleBridge: ScheduleBridge | null = null;
 let remoteUnsub: Unsubscribe | null = null;
+let membershipUnsub: Unsubscribe | null = null;
+let formerCompanyName: string | null = null;
 
 type SessionAccess = {
   uid: string;
@@ -157,6 +166,34 @@ let writeQueue: Promise<void> = Promise.resolve();
 let activeWrite: Promise<ScheduleSaveResult> = Promise.resolve({ ok: true });
 let ackedActivity: { signups: ShiftSignup[]; hours: HoursEntry[] } | null = null;
 let expectedSignature: string | null = null;
+let heldRemote: Company | null = null;
+let heldRemoteTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** How long to prefer this device's copy while the server catches up with its own write. */
+const OWN_WRITE_WAIT_MS = 3000;
+
+function dropHeldRemote() {
+  heldRemote = null;
+  if (heldRemoteTimer) clearTimeout(heldRemoteTimer);
+  heldRemoteTimer = null;
+}
+
+/**
+ * Someone else can change the schedule while a write is on its way, and then
+ * the server copy never matches what was written. Accept it after a short wait
+ * instead of showing an old schedule until the next reload.
+ */
+function acceptRemoteAfterWait(company: Company) {
+  heldRemote = company;
+  if (heldRemoteTimer) return;
+  heldRemoteTimer = setTimeout(() => {
+    const latest = heldRemote;
+    dropHeldRemote();
+    if (!latest || syncState.localRevision !== syncState.syncedRevision) return;
+    expectedSignature = null;
+    acceptRemoteCompany(latest);
+  }, OWN_WRITE_WAIT_MS);
+}
 
 function notify() {
   listeners.forEach((listener) => listener());
@@ -275,8 +312,11 @@ function demoSchedule(): ScheduleState {
 }
 
 function stopWatch() {
+  dropHeldRemote();
   remoteUnsub?.();
   remoteUnsub = null;
+  membershipUnsub?.();
+  membershipUnsub = null;
   if (typeof document !== "undefined") {
     document.removeEventListener("visibilitychange", onWorkspaceVisible);
   }
@@ -327,10 +367,30 @@ function acceptRemoteCompany(company: Company) {
     (expectedSignature === null || expectedSignature === remoteSignature)
   ) {
     expectedSignature = null;
+    dropHeldRemote();
     rememberAcked(merged);
+  } else if (syncState.localRevision === syncState.syncedRevision) {
+    acceptRemoteAfterWait(company);
   }
   saveCompanyLocal(merged);
   applyCompany(merged, { persist: false, employeeId: session.employeeId });
+}
+
+/** The manager removed this person, here or while the app was closed. */
+function endMembership(uid: string) {
+  const companyId = getMembership(uid)?.companyId;
+  const name = companyId ? getCompanyById(companyId)?.companyName : null;
+  if (companyId) forgetCompanyLocal(companyId);
+  stopWatch();
+  setSession(null);
+  formerCompanyName = name ?? null;
+  applyCompany(null);
+  clearWorkspaceError();
+}
+
+/** The company this person was just removed from, so the join page can say why they are there. */
+export function getFormerCompanyName(): string | null {
+  return formerCompanyName;
 }
 
 function startWatch(companyId: string) {
@@ -345,6 +405,12 @@ function startWatch(companyId: string) {
             acceptRemoteCompany,
             reportWorkspaceError,
           );
+    if (session.role === "EMPLOYEE") {
+      const { uid } = session;
+      membershipUnsub = watchMembership(uid, () => {
+        if (session?.uid === uid && session.companyId === companyId) endMembership(uid);
+      });
+    }
   }
   if (typeof document !== "undefined") {
     document.addEventListener("visibilitychange", onWorkspaceVisible);
@@ -373,6 +439,18 @@ export function updateStaffing(staffing: {
     timeOff: staffing.timeOff,
   });
   notify();
+}
+
+/** Shows hours that are already saved on the server, without writing the schedule again. */
+export function applySavedHours(entry: HoursEntry) {
+  if (!activeCompany) return;
+  const next = saveCompanyLocal({
+    ...activeCompany,
+    hours: activeCompany.hours.map((item) => (item.id === entry.id ? { ...entry } : item)),
+  });
+  // An older server copy that is still on its way must not bring the old hours back.
+  if (syncState.localRevision === syncState.syncedRevision) expectedSignature = scheduleSignature(next);
+  applyCompany(next, { persist: false });
 }
 
 export function getCurrentEmployeeId(): string {
@@ -433,6 +511,41 @@ export async function updateOwnName(
     notify();
   }
   return { ok: true, name: trimmed };
+}
+
+/** Sets the areas someone can pick shifts in. An empty list means any area. */
+export async function updatePersonAreas(
+  employeeId: string,
+  areas: string[],
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const company = activeCompany;
+  if (!company?.employees.some((employee) => employee.id === employeeId)) {
+    return { ok: false, reason: "This person is no longer on your team." };
+  }
+  const next = uniqueAreas(areas).map(areaKey);
+  if (next.length > MAX_PERSON_AREAS) {
+    return { ok: false, reason: `Choose up to ${MAX_PERSON_AREAS} areas.` };
+  }
+  if (canUseFirestore()) {
+    if (session?.role !== "ADMIN" || session.companyId !== company.id) {
+      return { ok: false, reason: "Only the manager can change where people work." };
+    }
+    try {
+      await updateRosterAreasRemote(company.id, employeeId, next);
+    } catch {
+      return { ok: false, reason: "Could not save the areas. Check your connection and try again." };
+    }
+  }
+  if (activeCompany?.id === company.id) {
+    activeCompany = saveCompanyLocal({
+      ...activeCompany,
+      employees: activeCompany.employees.map((employee) =>
+        employee.id === employeeId ? { ...employee, areas: next } : employee,
+      ),
+    });
+    notify();
+  }
+  return { ok: true };
 }
 
 export function registerScheduleBridge(bridge: ScheduleBridge) {
@@ -526,6 +639,70 @@ export async function deleteActiveCompany(input: {
   activeCompany = null;
   applyCompany(null);
   return { ok: true };
+}
+
+/** Ends the person's access and erases their records. The roster entry goes last. */
+export async function removeActiveEmployee(
+  employeeId: string,
+  saveRota: () => Promise<{ ok: true } | { ok: false; reason: string }>,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const company = activeCompany;
+  const person = company?.employees.find((employee) => employee.id === employeeId);
+  if (!company || !person) return { ok: false, reason: "This person is no longer on your team." };
+  const remote = canUseFirestore();
+  if (remote && (session?.role !== "ADMIN" || session.companyId !== company.id)) {
+    return { ok: false, reason: "Only the manager can remove people." };
+  }
+  const nextCode = uniqueJoinCode();
+  const nextExpiresAt = Date.now() + JOIN_CODE_TTL_MS;
+  const failed = {
+    ok: false as const,
+    reason: `Could not finish removing ${person.name}. Check your connection and try again.`,
+  };
+  try {
+    await removeEmployeeRemote({
+      companyId: company.id,
+      employeeId,
+      alreadyLeft: Boolean(person.leftAt),
+      joinCode: { current: company.joinCode, next: nextCode, nextExpiresAt },
+    });
+    const saved = await saveRota();
+    if (!saved.ok) return failed;
+    if (remote) await finishRemovalRemote(company.id, employeeId);
+  } catch {
+    return failed;
+  }
+  if (activeCompany?.id === company.id) {
+    activeCompany = saveCompanyLocal({
+      ...activeCompany,
+      ...(person.leftAt
+        ? {}
+        : { joinCode: nextCode, joinCodeExpiresAt: new Date(nextExpiresAt).toISOString() }),
+      employees: activeCompany.employees.filter((employee) => employee.id !== employeeId),
+      availability: (activeCompany.availability ?? []).filter((item) => item.employeeId !== employeeId),
+      timeOff: (activeCompany.timeOff ?? []).filter((item) => item.employeeId !== employeeId),
+    });
+    notify();
+  }
+  return { ok: true };
+}
+
+/**
+ * Removes what the signed-in person stored with their company. Safe to repeat.
+ * Local data is kept until forgetOwnCompany, so the page stays open if a later step fails.
+ */
+export async function leaveOwnCompany(
+  uid: string,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  stopWatch();
+  const left = await leaveCompanyRemote(uid);
+  if (!left.ok && session) startWatch(session.companyId);
+  return left;
+}
+
+export function forgetOwnCompany(uid: string) {
+  const companyId = getMembership(uid)?.companyId;
+  if (companyId) forgetCompanyLocal(companyId);
 }
 
 export function activateDemoWorkspace() {
@@ -622,7 +799,11 @@ export function ownerIdFromAuth(options: {
   return null;
 }
 
-async function publishManagerCompany(company: Company, uid: string): Promise<Company | null> {
+async function publishManagerCompany(
+  company: Company,
+  uid: string,
+  legacy: boolean,
+): Promise<Company | null> {
   if (company.ownerId !== uid) return null;
   const rotated = withSecureJoinCode(company);
   const membership = await loadMembershipRemote(uid);
@@ -641,6 +822,10 @@ async function publishManagerCompany(company: Company, uid: string): Promise<Com
       if (isPermissionDenied(error)) return null;
       throw error;
     }
+  }
+  // Rewriting everything on each visit could undo a change made elsewhere.
+  if (membership && !legacy && rotated.company.joinCode === normalizeJoinCode(company.joinCode)) {
+    return saveCompanyLocal(rotated.company);
   }
   try {
     await migrateManagerWorkspaceRemote(rotated.company, rotated.previousJoinCode);
@@ -662,6 +847,7 @@ function activateManager(company: Company, uid: string) {
 }
 
 function activateEmployee(company: Company, uid: string, employeeId: string) {
+  formerCompanyName = null;
   const view =
     redactCompanyForMember(
       { ...company, id: company.id },
@@ -724,7 +910,7 @@ export async function hydrateWorkspace(options: {
       if (loaded && loaded.company.ownerId === options.uid) {
         let published: Company | null = null;
         try {
-          published = await publishManagerCompany(loaded.company, options.uid);
+          published = await publishManagerCompany(loaded.company, options.uid, loaded.legacy);
         } catch (error) {
           if (error instanceof CompanyReadError) {
             reportWorkspaceError(error.message);
@@ -790,7 +976,7 @@ export async function hydrateWorkspace(options: {
         if (loaded && loaded.company.ownerId === options.uid) {
           let published: Company | null = null;
           try {
-            published = await publishManagerCompany(loaded.company, options.uid);
+            published = await publishManagerCompany(loaded.company, options.uid, loaded.legacy);
           } catch (error) {
             if (error instanceof CompanyReadError) {
               reportWorkspaceError(error.message);
@@ -815,6 +1001,10 @@ export async function hydrateWorkspace(options: {
     }
 
     if (options.role === "EMPLOYEE") {
+      if (getMembership(options.uid)?.role === "EMPLOYEE") {
+        endMembership(options.uid);
+        return { role: null };
+      }
       stopWatch();
       setSession(null);
       applyCompany(null);

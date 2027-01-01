@@ -35,7 +35,10 @@ export function Modal({
   const descriptionId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   useEffect(() => {
     if (!open) return;
@@ -97,7 +100,7 @@ export function Modal({
         type="button"
         aria-label="Close modal"
         tabIndex={-1}
-        className="absolute inset-0 bg-black/70"
+        className="absolute inset-0 bg-foreground/40"
         onClick={() => onCloseRef.current()}
       />
       <div
@@ -108,22 +111,22 @@ export function Modal({
         aria-describedby={description ? descriptionId : undefined}
         tabIndex={-1}
         className={cn(
-          "relative z-10 flex max-h-[min(92dvh,40rem)] w-full max-w-md flex-col overflow-hidden rounded-t-md border border-border bg-surface shadow-none outline-none sm:rounded-md",
+          "relative z-10 flex max-h-[min(92dvh,46rem)] w-full max-w-md flex-col overflow-hidden rounded-t-xl border border-border bg-surface pb-[env(safe-area-inset-bottom)] shadow-2xl outline-none sm:rounded-lg",
           className,
         )}
       >
-        <div className="flex shrink-0 items-start justify-between gap-4 border-b border-border px-4 py-3.5">
+        <div className="flex shrink-0 items-start justify-between gap-4 border-b border-border px-5 py-4">
           <div className="min-w-0 text-left">
             <h2
               id={titleId}
-              className="text-sm font-medium tracking-tight text-foreground"
+              className="text-lg font-bold tracking-tight text-foreground"
             >
               {title}
             </h2>
             {description ? (
               <p
                 id={descriptionId}
-                className="mt-0.5 text-xs leading-relaxed text-zinc-500"
+                className="mt-0.5 text-sm leading-relaxed text-muted"
               >
                 {description}
               </p>
@@ -141,7 +144,7 @@ export function Modal({
             </span>
           </Button>
         </div>
-        <div className="overflow-y-auto px-4 py-4 text-left">{children}</div>
+        <div className="overflow-y-auto px-5 py-5 text-left">{children}</div>
       </div>
     </div>
   );

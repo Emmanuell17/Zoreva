@@ -1,4 +1,5 @@
 import { calendarDayKey } from "@/lib/shift-utils";
+import { areaKey } from "@/lib/shifts/areas";
 import { civilInterval, shiftsOverlap } from "@/lib/time/interval";
 import { DEFAULT_BUSINESS_TIMEZONE, shiftEndUtc } from "@/lib/time/zoned";
 
@@ -29,6 +30,8 @@ export type OpeningState = {
   startMin?: number;
   endMin?: number;
   timeZone?: string;
+  /** The key from areaKey, so the rules can compare it with the areas a person works in. */
+  area?: string;
 };
 
 export type HeldShift = {
@@ -79,6 +82,7 @@ export function openingFromShift(
     startTime: string;
     endTime: string;
     slots: number;
+    area?: string | null;
   },
   taken: number,
   timeZone: string = DEFAULT_BUSINESS_TIMEZONE,
@@ -99,6 +103,7 @@ export function openingFromShift(
     endAt,
     timeZone: zone,
     ...(span ? { startMin: span.start, endMin: span.end } : {}),
+    ...(areaKey(shift.area) ? { area: areaKey(shift.area) } : {}),
   };
 }
 
@@ -166,6 +171,7 @@ export function openingWrite(
       ? { startMin: opening.startMin, endMin: opening.endMin }
       : {}),
     ...(opening.timeZone ? { timeZone: opening.timeZone } : {}),
+    ...(opening.area ? { area: opening.area } : {}),
   };
 }
 
