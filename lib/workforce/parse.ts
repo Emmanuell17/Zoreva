@@ -1,5 +1,3 @@
-import * as XLSX from "xlsx";
-
 export type WorkforceRow = {
   row: number;
   values: Record<string, string>;
@@ -11,15 +9,15 @@ export type WorkforceTable = {
   filename: string;
 };
 
-const MAX_BYTES = 5 * 1024 * 1024;
+// The whole file goes to Gemini, so its size decides what one analysis costs.
+const MAX_BYTES = 500 * 1024;
 const MAX_ROWS = 2000;
 
 export function isAllowedWorkforceFile(file: { name: string; size: number }): string | null {
   if (file.size <= 0) return "The file is empty.";
-  if (file.size > MAX_BYTES) return "Use a CSV or Excel file smaller than 5 MB.";
-  const name = file.name.toLowerCase();
-  if (!name.endsWith(".csv") && !name.endsWith(".xlsx") && !name.endsWith(".xls")) {
-    return "Upload a .csv, .xlsx, or .xls file.";
+  if (file.size > MAX_BYTES) return "Use a CSV file of 500 KB or less.";
+  if (!file.name.toLowerCase().endsWith(".csv")) {
+    return "Upload a CSV file. In Excel or Google Sheets, save or download the sheet as CSV.";
   }
   return null;
 }
@@ -97,27 +95,9 @@ export function parseWorkforceFile(
   bytes: Uint8Array,
   filename: string,
 ): WorkforceTable {
-  const name = filename.toLowerCase();
-  if (name.endsWith(".csv")) {
-    const text = new TextDecoder("utf-8").decode(bytes);
-    return tableFromMatrix(parseCsv(text), filename);
-  }
-
-  const workbook = XLSX.read(bytes, { type: "array" });
-  const sheetName = workbook.SheetNames[0];
-  if (!sheetName) {
-    throw new Error("The spreadsheet has no sheets.");
-  }
-  const sheet = workbook.Sheets[sheetName];
-  const matrix = XLSX.utils.sheet_to_json<string[]>(sheet, {
-    header: 1,
-    raw: false,
-    defval: "",
-  });
-  return tableFromMatrix(
-    matrix.map((row) => row.map((cell) => String(cell ?? "").trim())),
-    filename,
-  );
+  const text = new TextDecoder("utf-8").decode(bytes);
+  if (text.includes("\0")) throw new Error("That is not a CSV file. Save the sheet as CSV first.");
+  return tableFromMatrix(parseCsv(text), filename);
 }
 
 export function firstValue(row: WorkforceRow, keys: string[]): string {

@@ -11,7 +11,9 @@ import {
   signOut as firebaseSignOut,
   type User,
 } from "firebase/auth";
+import { deleteDoc, doc } from "firebase/firestore";
 import { getFirebaseAuth } from "@/lib/firebase/config";
+import { canUseFirestore, getFirebaseFirestore } from "@/lib/firebase/firestore";
 import type { Role } from "@/types";
 
 const ROLE_STORAGE_KEY = "zoreva:role";
@@ -297,6 +299,10 @@ export async function confirmGoogleIdentity(user: User): Promise<"confirmed" | "
 let accountDeleted = false;
 
 export async function deleteGoogleAccount(user: User): Promise<void> {
+  if (canUseFirestore()) {
+    // Refused when the Advisor was used today, because that would reset its daily limit.
+    await deleteDoc(doc(getFirebaseFirestore(), "advisorUsage", user.uid)).catch(() => undefined);
+  }
   accountDeleted = true;
   try {
     await deleteUser(user);

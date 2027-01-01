@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { PageHeader } from "@/components/layout/page-header";
 import { Badge } from "@/components/ui/badge";
@@ -12,7 +13,11 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { useAuth } from "@/components/auth/auth-provider";
+import { Notice } from "@/components/ui/notice";
+import { ADVISOR_DAILY_LIMIT } from "@/lib/advisor/limits";
 import type { AdvisorJobPublic } from "@/lib/advisor/types";
+
+const SAMPLE_PATH = "/samples/sample-roster.csv";
 
 type HealthResponse = {
   configured: boolean;
@@ -84,10 +89,23 @@ export function AdminAdvisorPanel() {
     setError(null);
   }
 
-  async function startAnalysis() {
+  async function trySample() {
+    setError(null);
+    try {
+      const response = await fetch(SAMPLE_PATH);
+      if (!response.ok) throw new Error("Sample not found.");
+      const sample = new File([await response.blob()], "sample-roster.csv", { type: "text/csv" });
+      chooseFile(sample);
+      await startAnalysis(sample);
+    } catch {
+      setError("Could not load the sample. Check your connection and try again.");
+    }
+  }
+
+  async function startAnalysis(file: File | null) {
     setError(null);
     if (!file) {
-      setError("Choose a CSV or Excel file first.");
+      setError("Choose a CSV file first.");
       return;
     }
 
@@ -148,7 +166,7 @@ export function AdminAdvisorPanel() {
 
   function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
-    void startAnalysis();
+    void startAnalysis(file);
   }
 
   function handleCancel() {
@@ -168,55 +186,64 @@ export function AdminAdvisorPanel() {
       />
 
       <form onSubmit={handleSubmit} className="grid gap-4 lg:grid-cols-[minmax(0,1.4fr)_minmax(16rem,0.8fr)]">
-        <label
-          onDragOver={(event) => {
-            event.preventDefault();
-            if (!busy) setDragOver(true);
-          }}
-          onDragLeave={() => setDragOver(false)}
-          onDrop={(event) => {
-            event.preventDefault();
-            setDragOver(false);
-            if (busy) return;
-            chooseFile(event.dataTransfer.files?.[0] ?? null);
-          }}
-          className={`group relative flex min-h-52 cursor-pointer flex-col justify-between overflow-hidden rounded-lg border bg-surface p-5 text-left transition-colors ${
-            dragOver
-              ? "border-foreground/70 bg-raised"
-              : "border-border hover:border-muted"
-          } ${busy ? "cursor-progress" : ""}`}
-        >
-          <input
-            ref={inputRef}
-            type="file"
-            name="file"
-            accept=".csv,.xlsx,.xls"
-            className="sr-only"
-            disabled={busy}
-            onChange={(event) => chooseFile(event.target.files?.[0] ?? null)}
-          />
-          <div>
-            <p className="text-sm font-medium text-muted">
-              Workforce file
-            </p>
-            <p className="mt-3 max-w-md text-lg font-medium tracking-tight text-foreground">
-              {file ? file.name : "Drop a CSV or Excel file"}
-            </p>
-            <p className="mt-1.5 text-sm text-muted">
-              {file
-                ? formatBytes(file.size)
-                : "Up to 5 MB."}
-            </p>
-          </div>
-          <div className="mt-8 flex items-center justify-between gap-3">
-            <span className="text-xs text-muted">
-              {dragOver ? "Release to attach" : file ? "Click or drag to replace" : "Click to choose, or drag it here"}
-            </span>
-            <span className="rounded-full border border-border px-2.5 py-1 text-[11px] text-muted">
-              CSV · XLSX
-            </span>
-          </div>
-        </label>
+        <div className="flex flex-col gap-3">
+          <label
+            onDragOver={(event) => {
+              event.preventDefault();
+              if (!busy) setDragOver(true);
+            }}
+            onDragLeave={() => setDragOver(false)}
+            onDrop={(event) => {
+              event.preventDefault();
+              setDragOver(false);
+              if (busy) return;
+              chooseFile(event.dataTransfer.files?.[0] ?? null);
+            }}
+            className={`group relative flex min-h-52 flex-1 cursor-pointer flex-col justify-between overflow-hidden rounded-lg border bg-surface p-5 text-left transition-colors ${
+              dragOver
+                ? "border-foreground/70 bg-raised"
+                : "border-border hover:border-muted"
+            } ${busy ? "cursor-progress" : ""}`}
+          >
+            <input
+              ref={inputRef}
+              type="file"
+              name="file"
+              accept=".csv,text/csv"
+              className="sr-only"
+              disabled={busy}
+              onChange={(event) => chooseFile(event.target.files?.[0] ?? null)}
+            />
+            <div>
+              <p className="text-sm font-medium text-muted">
+                Workforce file
+              </p>
+              <p className="mt-3 max-w-md text-lg font-medium tracking-tight text-foreground">
+                {file ? file.name : "Drop a CSV file"}
+              </p>
+              <p className="mt-1.5 text-sm text-muted">
+                {file
+                  ? formatBytes(file.size)
+                  : "Up to 500 KB. Save Excel or Google Sheets files as CSV first."}
+              </p>
+            </div>
+            <div className="mt-8 flex items-center justify-between gap-3">
+              <span className="text-xs text-muted">
+                {dragOver ? "Release to attach" : file ? "Click or drag to replace" : "Click to choose, or drag it here"}
+              </span>
+              <span className="rounded-full border border-border px-2.5 py-1 text-[11px] text-muted">
+                CSV
+              </span>
+            </div>
+          </label>
+          <Notice tone="warning" className="mb-0">
+            <strong>Your file is sent to Google Gemini.</strong> Please don&apos;t upload real staff
+            data. Replace names and emails first, or try the sample.{" "}
+            <Link href="/privacy" className="font-semibold underline underline-offset-4">
+              Privacy
+            </Link>
+          </Notice>
+        </div>
 
         <Card className="rounded-lg">
           <CardHeader>
@@ -236,6 +263,17 @@ export function AdminAdvisorPanel() {
               <Button type="submit" size="sm" loading={submitting} disabled={busy || !file}>
                 Analyze file
               </Button>
+              {busy ? null : (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  disabled={!signedIn}
+                  onClick={() => void trySample()}
+                >
+                  Try with sample data
+                </Button>
+              )}
               {busy ? (
                 <Button type="button" size="sm" variant="secondary" onClick={handleCancel}>
                   Stop
@@ -245,13 +283,16 @@ export function AdminAdvisorPanel() {
                   type="button"
                   size="sm"
                   variant="secondary"
-                  onClick={() => void startAnalysis()}
+                  onClick={() => void startAnalysis(file)}
                   disabled={!file}
                 >
                   Run again
                 </Button>
               ) : null}
             </div>
+            <p className="text-xs text-muted">
+              Your company can run {ADVISOR_DAILY_LIMIT} checks a day, samples included.
+            </p>
           </CardContent>
         </Card>
       </form>

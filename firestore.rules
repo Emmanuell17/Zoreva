@@ -996,6 +996,40 @@ service cloud.firestore {
       );
     }
 
+    // How many Advisor checks this manager's company started on one UTC day.
+    // The count only goes up by one, so a manager cannot reset it. Keep the limit
+    // the same as ADVISOR_DAILY_LIMIT in lib/advisor/limits.ts.
+    match /advisorUsage/{userId} {
+      function today() {
+        return int(math.floor(request.time.toMillis() / 86400000.0));
+      }
+
+      function validUse() {
+        return request.resource.data.keys().hasOnly(['day', 'count'])
+          && request.resource.data.day == today()
+          && request.resource.data.count is int;
+      }
+
+      allow get: if signedIn() && request.auth.uid == userId;
+      allow create: if signedIn()
+        && request.auth.uid == userId
+        && validUse()
+        && request.resource.data.count == 1;
+      allow update: if signedIn()
+        && request.auth.uid == userId
+        && validUse()
+        && (
+          resource.data.day == today()
+            ? request.resource.data.count == resource.data.count + 1
+              && request.resource.data.count <= 10
+            : request.resource.data.count == 1
+        );
+      // Today's count has to stay, or deleting it would reset the limit.
+      allow delete: if signedIn()
+        && request.auth.uid == userId
+        && (resource == null || resource.data.day < today());
+    }
+
     match /owners/{ownerId} {
       allow get: if signedIn() && request.auth.uid == ownerId;
       allow list: if false;

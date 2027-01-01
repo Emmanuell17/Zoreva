@@ -20,8 +20,7 @@
     "jose": "^6.2.13",
     "next": "16.5.3",
     "react": "19.2.4",
-    "react-dom": "19.2.4",
-    "xlsx": "^0.18.5"
+    "react-dom": "19.2.4"
   },
   "devDependencies": {
     "@firebase/rules-unit-testing": "^5.0.2",

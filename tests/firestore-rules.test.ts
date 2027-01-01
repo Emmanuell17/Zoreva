@@ -7,6 +7,7 @@ import {
   initializeTestEnvironment,
   type RulesTestEnvironment,
 } from "@firebase/rules-unit-testing";
+import { ADVISOR_DAILY_LIMIT, usageDay } from "@/lib/advisor/limits";
 import { civilInterval } from "@/lib/time/interval";
 import {
   collection,
@@ -1348,4 +1349,38 @@ test("joining again keeps the areas the manager set", async () => {
   const saved = (await getDoc(doc(db, "companies/co1/roster/co1_emp1"))).data();
   assert.deepEqual(saved?.areas, ["kitchen"]);
   assert.equal(saved?.leftAt, undefined);
+});
+
+test("the Advisor count goes up by one, stops at the limit and cannot be reset that day", async () => {
+  const own = doc(testEnv.authenticatedContext("owner1").firestore(), "advisorUsage/owner1");
+  const day = usageDay(Date.now());
+
+  await assertFails(setDoc(own, { day, count: 0 }));
+  await assertFails(setDoc(own, { day, count: 2 }));
+  await assertFails(setDoc(own, { day: day + 1, count: 1 }));
+  await assertFails(setDoc(own, { day: day - 1, count: 1 }));
+  await assertFails(setDoc(own, { day, count: 1, note: "x" }));
+  for (let count = 1; count <= ADVISOR_DAILY_LIMIT; count += 1) {
+    await assertSucceeds(setDoc(own, { day, count }));
+  }
+  await assertFails(setDoc(own, { day, count: ADVISOR_DAILY_LIMIT + 1 }));
+  await assertFails(setDoc(own, { day, count: 1 }));
+  await assertFails(deleteDoc(own));
+
+  for (const db of [
+    testEnv.authenticatedContext("owner2").firestore(),
+    testEnv.unauthenticatedContext().firestore(),
+  ]) {
+    await assertFails(getDoc(doc(db, "advisorUsage/owner1")));
+    await assertFails(setDoc(doc(db, "advisorUsage/owner1"), { day, count: 1 }));
+  }
+
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await setDoc(doc(context.firestore(), "advisorUsage/owner1"), { day: day - 1, count: ADVISOR_DAILY_LIMIT });
+  });
+  await assertSucceeds(setDoc(own, { day, count: 1 }));
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await setDoc(doc(context.firestore(), "advisorUsage/owner1"), { day: day - 1, count: 3 });
+  });
+  await assertSucceeds(deleteDoc(own));
 });

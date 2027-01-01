@@ -170,6 +170,8 @@ Open [http://localhost:3000](http://localhost:3000). The public site is [https:/
 
 ### Gemini (Operations Advisor)
 
+Managers can run 10 checks a day for each company. The limit is in `lib/advisor/limits.ts` and `firestore.rules`, and both must match. Only CSV files up to 500 KB are accepted.
+
 1. Create a free API key at [Google AI Studio](https://aistudio.google.com/apikey). No card is needed.
 2. Put it in `.env.local` as `GEMINI_API_KEY` (never `NEXT_PUBLIC_…`). The key is **server-only**.
 3. For production, add the same `GEMINI_API_KEY` in Vercel → Project → Settings → Environment Variables, then redeploy.
@@ -194,7 +196,7 @@ npm run start
 - Manager setup, shift CRUD, confirmation overview, submitted hours
 - Firebase Google authentication
 - Firestore workspaces shared between a manager and their team
-- Gemini operations advisor for uploaded workforce CSV/Excel (advisory only)
+- Gemini operations advisor for uploaded workforce CSV files (advisory only)
 - In-app reminders derived from live shift state
 
 **Intentionally not in this MVP**
