@@ -1,6 +1,7 @@
 import Image from "next/image";
 import { LandingAccount } from "@/components/landing/landing-account";
 import { WeekBoard } from "@/components/landing/week-board";
+import { LegalLinks } from "@/components/layout/legal-links";
 import { Wordmark } from "@/components/ui/wordmark";
 import { VENUES } from "@/lib/company/venues";
 import { shiftTone, toneBlock } from "@/lib/shift-tone";
@@ -173,7 +174,7 @@ export function LandingPage() {
       <footer className="border-t border-border">
         <div className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-6 text-sm text-muted sm:px-6">
           <Wordmark className="text-base text-foreground" />
-          <p>Rotas and hours for food and hospitality teams.</p>
+          <LegalLinks />
         </div>
       </footer>
     </div>

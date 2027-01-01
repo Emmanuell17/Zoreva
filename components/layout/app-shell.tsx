@@ -1,3 +1,4 @@
+import { LegalLinks } from "@/components/layout/legal-links";
 import { MobileNav } from "@/components/layout/mobile-nav";
 import { Navbar } from "@/components/layout/navbar";
 import { PageContainer } from "@/components/layout/page-container";
@@ -34,6 +35,7 @@ export function AppShell({
             <WorkspaceLoadError />
             {children}
           </PageContainer>
+          <LegalLinks className="mx-auto w-full max-w-6xl px-4 pt-6 pb-8 sm:px-6" />
         </main>
         <MobileNav navItems={navItems} homeHref={homeHref} />
       </div>

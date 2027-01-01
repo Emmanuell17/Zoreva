@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { Button } from "@/components/ui/button";
 
 type GoogleSignInButtonProps = {
@@ -45,16 +46,29 @@ export function GoogleSignInButton({
   onClick,
 }: GoogleSignInButtonProps) {
   return (
-    <Button
-      type="button"
-      variant="secondary"
-      loading={loading}
-      disabled={disabled || loading}
-      onClick={onClick}
-      className="w-full"
-    >
-      {!loading ? <GoogleIcon /> : null}
-      {loading ? "Connecting…" : label}
-    </Button>
+    <div>
+      <Button
+        type="button"
+        variant="secondary"
+        loading={loading}
+        disabled={disabled || loading}
+        onClick={onClick}
+        className="w-full"
+      >
+        {!loading ? <GoogleIcon /> : null}
+        {loading ? "Connecting…" : label}
+      </Button>
+      <p className="mt-3 text-center text-xs text-muted">
+        By continuing, you agree to the{" "}
+        <Link href="/terms" className="underline underline-offset-4 hover:text-foreground">
+          terms
+        </Link>
+        . See how we handle your data on the{" "}
+        <Link href="/privacy" className="underline underline-offset-4 hover:text-foreground">
+          privacy page
+        </Link>
+        .
+      </p>
+    </div>
   );
 }
