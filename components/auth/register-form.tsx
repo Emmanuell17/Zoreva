@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { useAuth } from "@/components/auth/auth-provider";
 import { GoogleSignInButton } from "@/components/auth/google-sign-in-button";
+import { clearPendingJoinCode } from "@/lib/company";
 import { SETUP_PATH } from "@/lib/company/defaults";
 import { getAuthErrorMessage } from "@/lib/firebase/auth";
 
@@ -24,6 +25,8 @@ export function RegisterForm() {
       return;
     }
 
+    // Starting a company replaces an earlier, unfinished join.
+    clearPendingJoinCode();
     setGoogleLoading(true);
     try {
       await signInWithGoogle("ADMIN", SETUP_PATH);

@@ -39,6 +39,16 @@ export function joinCodeFromPath(path: string | null | undefined): string {
   return match ? normalizeJoinCode(decodeURIComponent(match[1])) : "";
 }
 
+/**
+ * Where to go after signing in, when the person is joining with a code. Null for anyone else.
+ * A join code only ever makes someone an employee, so these people are not asked for a role.
+ */
+export function joinReturnPath(next: string | null | undefined, pendingCode: string): string | null {
+  if (next && next.startsWith("/join/")) return next;
+  if (pendingCode) return joinPathForCode(pendingCode);
+  return isJoinPath(next) ? "/join" : null;
+}
+
 const PENDING_JOIN_KEY = "zoreva:pendingJoinCode";
 
 export function storePendingJoinCode(value: string) {

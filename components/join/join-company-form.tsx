@@ -13,6 +13,7 @@ import { Notice } from "@/components/ui/notice";
 import {
   clearPendingJoinCode,
   formatJoinCode,
+  hasCompletedSetup,
   hasJoinedCompany,
   joinCompanyWithCode,
   joinPathForCode,
@@ -68,7 +69,9 @@ export function JoinCompanyForm({ initialCode = "" }: JoinCompanyFormProps) {
 
   const signedIn = Boolean(configured && user);
   const formerCompany = useSyncExternalStore(subscribeCompany, getFormerCompanyName, () => null);
-  const isManager = role === "ADMIN";
+  // Picking Manager at sign-in is not enough. Only someone who has a company is one,
+  // so a person who picked it by mistake can still use their invite.
+  const isManager = role === "ADMIN" && hasCompletedSetup(user?.uid, user?.email);
 
   async function completeJoin(nextCode = code, account: User | null = user) {
     if (joinTask) return joinTask;
@@ -97,6 +100,9 @@ export function JoinCompanyForm({ initialCode = "" }: JoinCompanyFormProps) {
       }
 
       clearPendingJoinCode();
+      // Someone already signed in with Manager picked by mistake. Everyone else has the role by now,
+      // and setRole would clear the new company if this page does not know the user yet.
+      if (user && role === "ADMIN") setRole("EMPLOYEE");
       router.replace("/employee");
       return true;
     })().finally(() => {
@@ -107,7 +113,7 @@ export function JoinCompanyForm({ initialCode = "" }: JoinCompanyFormProps) {
   }
 
   useEffect(() => {
-    if (!ready || loading || !user || role === "ADMIN") return;
+    if (!ready || loading || !user || isManager) return;
 
     if (hasJoinedCompany(user.uid)) {
       clearPendingJoinCode();
@@ -121,7 +127,7 @@ export function JoinCompanyForm({ initialCode = "" }: JoinCompanyFormProps) {
     void completeJoin(fromLink, user);
     // Join as soon as Google auth returns with a code from the link or the last attempt.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialCode, loading, ready, role, router, user]);
+  }, [initialCode, isManager, loading, ready, router, user]);
 
   async function handleGoogleSignIn() {
     setError(null);
@@ -271,15 +277,17 @@ export function JoinCompanyForm({ initialCode = "" }: JoinCompanyFormProps) {
         ) : null}
       </form>
 
-      <p className="mt-6 text-center text-sm text-muted">
-        Starting your own company?{" "}
-        <Link
-          href="/register"
-          className="text-soft underline-offset-4 hover:text-foreground hover:underline"
-        >
-          Create an account
-        </Link>
-      </p>
+      {initialCode || !validateJoinCode(code) ? null : (
+        <p className="mt-6 text-center text-sm text-muted">
+          Starting your own company?{" "}
+          <Link
+            href="/register"
+            className="text-soft underline-offset-4 hover:text-foreground hover:underline"
+          >
+            Create an account
+          </Link>
+        </p>
+      )}
 
       {signedIn && !isManager ? <DeleteAccount /> : null}
     </div>

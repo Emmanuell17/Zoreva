@@ -10,6 +10,7 @@ export {
   clearPendingJoinCode,
   formatJoinCode,
   joinPathForCode,
+  joinReturnPath,
   normalizeJoinCode,
   peekPendingJoinCode,
   storePendingJoinCode,
